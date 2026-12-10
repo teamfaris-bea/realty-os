@@ -28,6 +28,7 @@ export interface NoteCandidate {
 /**
  * Notes about a live person written in the look-back that have no scan row yet, or whose scan read an older
  * version (an edited note is read again). Newest words first, so each night's new notes go before any backfill.
+ * A lead email's system note (notes.source lead_email, R-LEM-13) is never one of them.
  */
 export async function noteCandidates(tx: Tx, o: { lookbackDays: number; limit: number }): Promise<NoteCandidate[]> {
   const r = await sql<NoteCandidate>`
@@ -37,6 +38,9 @@ export async function noteCandidates(tx: Tx, o: { lookbackDays: number; limit: n
       LEFT JOIN timing_cues t ON t.tenant_id = n.tenant_id AND t.note_id = n.id
      WHERE n.tenant_id = app.tenant_id()
        AND n.contact_id IS NOT NULL
+       -- R-LEM-13: a lead email's system note is the lead's own words relayed by a system, not what an agent wrote
+       -- down about them; the scan reads the notes of the team, so it is never a candidate
+       AND n.source <> 'lead_email'
        AND c.deleted_at IS NULL AND c.merged_into_contact_id IS NULL
        AND COALESCE(n.activity_at, n.created_at) >= now() - make_interval(days => ${o.lookbackDays})
        AND (t.note_id IS NULL OR t.note_updated_at < n.updated_at)

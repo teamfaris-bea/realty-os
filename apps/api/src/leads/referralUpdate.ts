@@ -1,0 +1,96 @@
+// The day-five referral update reminder (DATA_MODEL R-LSRC-11; job `leads.referral_update_due`).
+//
+// A referral is an inquiry of a lead source whose kind the Owner set to "referral" (lead_sources.kind, a field the
+// source has always had). Nothing here reads a vendor label, a sender domain or the words of the inquiry, and nothing
+// here says which program a referral is from or what that program requires: the task tells the agent to check the
+// program's own rule.
+//
+// Once an hour, per team: a person with an active owner whose NEWEST referral inquiry arrived at least five days ago
+// (and no more than REFERRAL_LOOK_BACK_DAYS before that), with no human update since it arrived, gets ONE open task
+// for their owner, due now. A human update is a member's note, a logged activity, a person's text, email or chat
+// reply, a person's call, or the lead's own call that a person answered (repos/referralUpdate.ts). The automated
+// first response and a lead email's system note are never one.
+//
+//   - One open task per person, not per inquiry: while any reminder task of the person's referral inquiries is open,
+//     a newer inquiry opens none. Once it is done or canceled, a newer inquiry that reaches day five gets its own.
+//   - One task per inquiry, ever: the task id is derived from the inquiry id (tasks have no dedupe column, so the key
+//     IS the primary key), and no route deletes a task. Renaming or reassigning the task changes nothing here.
+//   - A person nobody owns (a pond, an offer) gets none until they have an owner; a closed, deleted or merged
+//     record gets none.
+//   - The job writes the task and nothing else: no message, no draft, no notification and no feed row (the feed
+//     cards a due task by itself). It never contacts the client or the program.
+import type { Instant } from '@realty/core/foundation';
+import { DAY_MS } from '@realty/core/foundation';
+import { type Tx, derivedCommandId } from '@realty/db';
+import { jobPayload } from '../worker/payload.js';
+import type { TxJobHandler } from '../worker/types.js';
+import * as repo from './repos/referralUpdate.js';
+
+export const REFERRAL_UPDATE_JOB = { kind: 'leads.referral_update_due' as const, queue: 'default' as const, everyMs: 60 * 60_000 };
+export const REFERRAL_REMIND_AFTER_DAYS = 5;
+/**
+ * How far past day five a referral is still reminded: long enough for an outage, for a person who gets an owner
+ * late and for a newer inquiry that waited behind an open task; short enough that the first run after a deploy
+ * does not open a task for every referral the team has ever had.
+ */
+export const REFERRAL_LOOK_BACK_DAYS = 14;
+export const REFERRAL_TASK_TITLE = 'Update this referral';
+export const REFERRAL_TASK_NOTES =
+  'No update has been logged on this referral in 5 days. Many referral programs expect regular updates; check the program\'s own rule. Logging here does not notify the program. Nothing was sent to the client.';
+const PAGE = 200;
+/** At most this many tasks a run; the next hour continues (the rows a run did not reach are still due). */
+const PER_RUN = 200;
+
+/** The reminder task of one referral inquiry. Never change the namespace: a rerun would open a second task. */
+export function referralUpdateTaskId(inquiryId: string): string {
+  return derivedCommandId('leads.referral_update', inquiryId);
+}
+
+/** One pass for the tenant of `tx` (the system actor). `read` counts the due persons looked at, `opened` the tasks written. */
+export async function remindReferralUpdates(tx: Tx, now: Instant): Promise<{ read: number; opened: number }> {
+  const to = new Date(now - REFERRAL_REMIND_AFTER_DAYS * DAY_MS);
+  const from = new Date(now - (REFERRAL_REMIND_AFTER_DAYS + REFERRAL_LOOK_BACK_DAYS) * DAY_MS);
+  let read = 0;
+  let opened = 0;
+  let after: { arrived_at: Date; contact_id: string } | null = null;
+  for (;;) {
+    const rows: repo.DueReferralRow[] = await repo.dueReferrals(tx, from, to, after, PAGE);
+    read += rows.length;
+    // every reminder task these persons could already have: one derived id per referral inquiry of theirs
+    const taskIdsOf = new Map<string, string[]>();
+    for (const i of await repo.referralInquiriesOf(tx, rows.map((r) => r.contact_id))) {
+      const list = taskIdsOf.get(i.contact_id) ?? [];
+      list.push(referralUpdateTaskId(i.id));
+      taskIdsOf.set(i.contact_id, list);
+    }
+    const existing = new Map((await repo.reminderTasks(tx, [...taskIdsOf.values()].flat())).map((t) => [t.id, t.open]));
+    for (const row of rows) {
+      const id = referralUpdateTaskId(row.inquiry_id);
+      if (existing.has(id)) continue; // this inquiry has had its reminder
+      if ((taskIdsOf.get(row.contact_id) ?? []).some((t) => existing.get(t) === true)) continue; // the person's earlier reminder is still open
+      const made = await repo.insertReminderTask(tx, { id, assigneeUserId: row.owner_user_id, contactId: row.contact_id, title: REFERRAL_TASK_TITLE, notes: REFERRAL_TASK_NOTES, dueAt: new Date(now) });
+      if (made) opened++;
+      if (opened >= PER_RUN) return { read, opened };
+    }
+    if (rows.length < PAGE) return { read, opened };
+    const last = rows[rows.length - 1]!;
+    after = { arrived_at: last.arrived_at, contact_id: last.contact_id };
+  }
+}
+
+/** The periodic `leads.referral_update_due` job: one per team, once an hour (worker maintenance keeps it alive). */
+export function referralUpdateHandler(): TxJobHandler<Record<string, never>> {
+  return {
+    kind: REFERRAL_UPDATE_JOB.kind,
+    queue: REFERRAL_UPDATE_JOB.queue,
+    via: 'worker',
+    schema: jobPayload({}),
+    every: { ms: REFERRAL_UPDATE_JOB.everyMs, offsetMs: 190_000 },
+    periodicPayload: {},
+    async run(ctx) {
+      const r = await remindReferralUpdates(ctx.tx, ctx.now);
+      if (r.opened > 0) ctx.log.info('referral update reminders opened', { opened: r.opened, read: r.read });
+      return undefined;
+    },
+  };
+}

@@ -285,3 +285,22 @@ describe('R-TCUE-6 R-TCUE-7 R-TCUE-8 today’s list (GET /owner/timing-nudges)',
     expect(await scan(other.tenantId)).toMatchObject({ kind: 'scanned', read: 0 });
   });
 });
+
+describe('R-LEM-13 the scan never reads a lead email’s system note', () => {
+  it('R-LEM-13 E1267: a lead email’s note with timing words is not read, sent to the model or given a row; a member’s note beside it is read', async () => {
+    // its own team, so nothing above changes what this scan finds
+    // (part of what R-TCUE-8 says the nightly job reads; the rule's own tests are above)
+    const t = await insightsWorld(h, { timezone: 'America/New_York' });
+    const who = await person(t.agents[0]!, 'Wren');
+    // (written straight into the table: this file has no lead-email inbox; leadEmail/note.test.ts covers the real path)
+    const relayed = randomUUID();
+    await h.su.query(`INSERT INTO notes (tenant_id, id, contact_id, body, source) VALUES ($1, $2, $3, $4, 'lead_email')`, [t.tenantId, relayed, who, 'Lead email · Portal\nTheir lease ends March and they want to buy before then.']);
+    const own = await note(t.agents[0]!, who, 'Left a voicemail.', 1);
+    const calls = h.providers.timingAi.calls.length;
+    expect(await scan(t.tenantId)).toMatchObject({ kind: 'scanned', read: 1, modelCalls: 0, more: false });
+    expect(h.providers.timingAi.calls.length).toBe(calls);
+    expect(await rowOf(relayed)).toBeUndefined();
+    expect((await rowOf(own))?.outcome).toBe('no_timing');
+    expect((await h.su.query('SELECT count(*)::int AS n FROM timing_cues WHERE tenant_id = $1', [t.tenantId])).rows[0].n).toBe(1);
+  });
+});

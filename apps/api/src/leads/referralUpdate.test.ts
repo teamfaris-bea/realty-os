@@ -1,0 +1,295 @@
+// The day-five referral update reminder over real Postgres (DATA_MODEL R-LSRC-11, E1269 to E1273). A referral is an
+// inquiry of a lead source whose kind the Owner set to "referral" (lead_sources.kind, a field main already stores):
+// no vendor label, no sender-domain list. Leads arrive through the real intake and the real lead email path; notes,
+// logged activity, texts and calls go through the real routes (fake providers); the automatic reply comes from the
+// real first-response job. The superuser pool only reads state back, moves clocks (an inquiry that arrived five
+// days ago) and writes the two rows with no short application path here (a provider failure, an answered inbound
+// call). The job opens a task and nothing else: it never sends, drafts or notifies. Invented people and sources only.
+import type { Instant } from '@realty/core/foundation';
+import { withTenantTx } from '@realty/db';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { freshReauth } from '../admin/testing.js';
+import { type AssistantWorld, approvedPlaybook, assistantWorld, call, grantConsent, randomPhone, runJobs } from '../assistant/testing.js';
+import { type ApiHarness, type TestClient, createApiHarness } from '../auth/testHarness.js';
+import { sendText } from '../comms/testing.js';
+import { contactsWith, enableInbox, labelledBody, leadAddress, outcomeOf, postLeadEmail } from '../leadEmail/testing.js';
+import { systemActor } from '../worker/systemActor.js';
+import { feedOf } from '../workspace/testing.js';
+import { leadsHandlers } from './handlers.js';
+import { REFERRAL_TASK_NOTES, REFERRAL_TASK_TITLE, REFERRAL_UPDATE_JOB, referralUpdateTaskId, remindReferralUpdates } from './referralUpdate.js';
+import { command, contactState, leadsWorld, postIntake } from './testing.js';
+
+let h: ApiHarness;
+let w: AssistantWorld;
+let referral: { id: string; token: string };
+let inbox: string;
+const FR = ['assistant.first_response', 'comms.dispatch'];
+
+const remind = (tenantId = w.tenantId) => withTenantTx(systemActor(tenantId, 'worker'), (tx, now) => remindReferralUpdates(tx, now as Instant), { db: h.database });
+
+interface TaskRow {
+  id: string;
+  title: string;
+  notes: string | null;
+  status: string;
+  kind: string;
+  assignee_user_id: string;
+  created_by_kind: string;
+  created_by_user_id: string | null;
+  due_at: Date | null;
+}
+/** The tasks the system opened for a person (nobody else opens a task in this file). */
+const tasksOf = async (contactId: string) =>
+  (await h.su.query<TaskRow>(`SELECT id, title, notes, status, kind, assignee_user_id, created_by_kind, created_by_user_id, due_at FROM tasks WHERE contact_id = $1 AND created_by_kind = 'system' ORDER BY created_at, id`, [contactId])).rows;
+
+/** The agent the lead was offered to accepts it: the person now has an owner. */
+async function accept(contactId: string, agents: TestClient[] = w.agents): Promise<TestClient> {
+  const c = await contactState(h, contactId);
+  const owner = agents.find((a) => a.userId === c.offered_to_user_id);
+  if (!owner || !c.offer_id) throw new Error(`lead not offered: ${c.ownership_state}`);
+  const r = await command(owner, contactId, 'accept', { offerId: c.offer_id });
+  if (r.status !== 200) throw new Error(`accept: ${r.status} ${JSON.stringify(r.body)}`);
+  return owner;
+}
+
+/** One inquiry through the real intake of a source. */
+async function arrive(token: string, body: Record<string, unknown> = {}): Promise<{ contactId: string; inquiryId: string; outcome: string; phone: string }> {
+  const phone = (body.phones as string[] | undefined)?.[0] ?? randomPhone();
+  const r = await postIntake(h, token, { inquiryType: 'buy', fullName: 'Rae Fenn', phones: [phone], ...body });
+  if (r.statusCode !== 201 && r.statusCode !== 200) throw new Error(`intake: ${r.statusCode} ${r.body}`);
+  const b = JSON.parse(r.body) as { contactId: string; inquiryId: string; outcome: string };
+  return { ...b, phone };
+}
+
+/** A referral somebody accepted: an owned person whose newest inquiry is of the referral source. */
+async function referralLead(body: Record<string, unknown> = {}): Promise<{ contactId: string; inquiryId: string; owner: TestClient; phone: string }> {
+  const a = await arrive(referral.token, body);
+  return { ...a, owner: await accept(a.contactId) };
+}
+
+/** Clock fixture: this inquiry arrived that long ago (no application path ages a row). */
+const arrivedAgo = (inquiryId: string, interval: string) =>
+  h.su.query(`UPDATE lead_inquiries SET received_at = received_at - $2::interval, created_at = created_at - $2::interval WHERE id = $1`, [inquiryId, interval]);
+const DAY_5 = '5 days 1 minute';
+
+/** What the job must never write: a message, a draft, a notification, a feed row. */
+const sideEffects = async (tenantId: string) =>
+  (await h.su.query(
+    `SELECT (SELECT count(*)::int FROM messages WHERE tenant_id = $1) AS messages, (SELECT count(*)::int FROM assistant_actions WHERE tenant_id = $1) AS drafts,
+            (SELECT count(*)::int FROM notifications WHERE tenant_id = $1) AS notifications, (SELECT count(*)::int FROM priority_feed_items WHERE tenant_id = $1) AS feed,
+            (SELECT count(*)::int FROM jobs WHERE tenant_id = $1) AS jobs, (SELECT count(*)::int FROM notes WHERE tenant_id = $1) AS notes`,
+    [tenantId],
+  )).rows[0];
+
+beforeAll(async () => {
+  h = await createApiHarness({ logLevel: 'error' });
+  w = await assistantWorld(h, { agents: 2 });
+  await approvedPlaybook(w.owner, { templateKey: 'new_lead_response' });
+  // the two agents take every lead of this file, none contacted (the default cap of 5 would send later ones to the pond)
+  const s = await call<{ settings: { version: number } }>(w.owner, 'GET', '/settings');
+  const cap = await call(w.owner, 'PATCH', '/settings', { version: s.body.settings.version, uncontactedCapacityCap: 50 });
+  if (cap.status !== 200) throw new Error(`settings: ${cap.status} ${JSON.stringify(cap.body)}`);
+  // a call needs the agent's verified alert phone (the bridge)
+  for (const agent of w.agents) {
+    const ch = await agent.post('/api/me/alert-phone', { phone: randomPhone() });
+    const code = h.providers.telephony.verificationCodes.at(-1)!.code;
+    const v = await agent.post('/api/me/alert-phone/verify', { challenge: (ch.json() as { challenge: string }).challenge, code });
+    if (v.statusCode !== 200) throw new Error(`alert phone: ${v.statusCode} ${v.body}`);
+  }
+  // the Owner's own label: a lead source of kind "referral", with a lead email address of its own
+  await freshReauth(h, w.owner);
+  const src = await call<{ source: { id: string }; ingestToken: string }>(w.owner, 'POST', '/lead-sources', { name: 'Relocation desk referrals', kind: 'referral' });
+  if (src.status !== 201) throw new Error(`lead source: ${src.status} ${JSON.stringify(src.body)}`);
+  referral = { id: src.body.source.id, token: src.body.ingestToken };
+  inbox = (await enableInbox(h, w.owner, referral.id)).address!;
+}, 240_000);
+afterAll(async () => {
+  await h?.close();
+});
+
+describe('R-LSRC-11 the day-five referral update reminder', () => {
+  it('R-LSRC-11 E1269: nothing on day four; on day five ONE open task for the owner, in these words; a second run adds nothing; nothing is sent, drafted or notified and the job writes no feed row (the feed cards the due task itself)', async () => {
+    const lead = await referralLead({ fullName: 'Rae Fenn' });
+    await arrivedAgo(lead.inquiryId, '4 days 23 hours');
+    await remind();
+    expect(await tasksOf(lead.contactId)).toEqual([]);
+
+    await arrivedAgo(lead.inquiryId, '2 hours');
+    const before = await sideEffects(w.tenantId);
+    const t0 = Date.now();
+    const first = await remind();
+    expect(first.opened).toBeGreaterThanOrEqual(1);
+    const tasks = await tasksOf(lead.contactId);
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0]).toMatchObject({ id: referralUpdateTaskId(lead.inquiryId), status: 'open', kind: 'follow_up', assignee_user_id: lead.owner.userId, created_by_kind: 'system', created_by_user_id: null });
+    expect(tasks[0]!.title).toBe('Update this referral');
+    expect(tasks[0]!.notes).toBe(
+      'No update has been logged on this referral in 5 days. Many referral programs expect regular updates; check the program\'s own rule. Logging here does not notify the program. Nothing was sent to the client.',
+    );
+    expect([REFERRAL_TASK_TITLE, REFERRAL_TASK_NOTES]).toEqual([tasks[0]!.title, tasks[0]!.notes]);
+    // due at once (the day-five moment is now)
+    expect(Math.abs(tasks[0]!.due_at!.getTime() - t0)).toBeLessThan(60_000);
+    // the job wrote the task and nothing else
+    expect(await sideEffects(w.tenantId)).toEqual(before);
+
+    // run again (the next hour, a duplicate delivery): still one task
+    await remind();
+    await remind();
+    expect(await tasksOf(lead.contactId)).toHaveLength(1);
+
+    // the feed cards the due task once, with the task's own title: the job needs no card of its own
+    const cards = (await feedOf(lead.owner)).all.filter((c) => c.contact?.id === lead.contactId && c.subjectId === tasks[0]!.id);
+    expect(cards.map((c) => [c.itemType, c.task?.title])).toEqual([['task_due', 'Update this referral']]);
+
+    // it is a registered periodic job of the team's worker, once an hour
+    expect(leadsHandlers.find((x) => x.kind === REFERRAL_UPDATE_JOB.kind)).toMatchObject({ queue: 'default', every: { ms: 60 * 60_000 }, periodicPayload: {} });
+  });
+
+  it('R-LSRC-11 E1270: a human update since the referral arrived means no task: a person\'s note, a logged call, a person\'s text, a person\'s call, or the lead\'s own call that a person answered', async () => {
+    const noted = await referralLead({ fullName: 'Sol Ibarra' });
+    const logged = await referralLead({ fullName: 'Tam Okoro' });
+    const texted = await referralLead({ fullName: 'Uma Vance' });
+    const called = await referralLead({ fullName: 'Vic Arroyo' });
+    const answered = await referralLead({ fullName: 'Wren Castel' });
+    const silent = await referralLead({ fullName: 'Xan Delmar' });
+    for (const lead of [noted, logged, texted, called, answered, silent]) await arrivedAgo(lead.inquiryId, DAY_5);
+
+    expect((await call(noted.owner, 'POST', `/contacts/${noted.contactId}/notes`, { body: 'Spoke with the relocation desk; touring Saturday.' })).status).toBe(201);
+    expect((await call(logged.owner, 'POST', `/contacts/${logged.contactId}/activities`, { kind: 'call', direction: 'outbound', at: new Date(Date.now() - 3600_000).toISOString(), outcome: 'connected', body: 'Called from my own phone.' })).status).toBe(201);
+    await grantConsent(texted.owner, texted.contactId, 'sms');
+    expect((await sendText(texted.owner, texted.contactId, 'Hi, this is your agent. When is a good time to talk?')).body.result).toBe('sent');
+    const dial = await call<{ result: string }>(called.owner, 'POST', `/contacts/${called.contactId}/calls`, {});
+    expect([dial.status, dial.body.result]).toEqual([200, 'dialing']);
+    // the lead rang the team and a person picked up. Fixture: the row a tracked-number call writes, made here from a
+    // dialed call of the same person (an inbound call of the client, answered, handled by a person)
+    const dial2 = await call<{ result: string }>(answered.owner, 'POST', `/contacts/${answered.contactId}/calls`, {});
+    expect([dial2.status, dial2.body.result]).toEqual([200, 'dialing']);
+    await h.su.query(`UPDATE calls SET direction = 'inbound', initiator = 'client', handled_by = 'human', answered_at = started_at + interval '5 seconds' WHERE contact_id = $1`, [answered.contactId]);
+    expect((await h.su.query(`SELECT direction, initiator, handled_by, answered_at IS NOT NULL AS answered FROM calls WHERE contact_id = $1`, [answered.contactId])).rows).toEqual([
+      { direction: 'inbound', initiator: 'client', handled_by: 'human', answered: true },
+    ]);
+
+    await remind();
+    for (const lead of [noted, logged, texted, called, answered]) expect(await tasksOf(lead.contactId)).toEqual([]);
+    // the one nobody updated has its task
+    expect((await tasksOf(silent.contactId)).map((t) => t.title)).toEqual(['Update this referral']);
+  });
+
+  it('R-LSRC-11 R-LEM-13 E1271: what is NOT an update: the automated first reply, the lead email\'s own system note, a person\'s text the provider reports as failed, and an update older than the newest referral inquiry', async () => {
+    // (a) the automatic reply went out; nobody did anything
+    const auto = await referralLead({ fullName: 'Yara Blume' });
+    await runJobs(h, w.tenantId, FR);
+    expect((await h.su.query(`SELECT initiator, status FROM messages WHERE contact_id = $1 AND direction = 'outbound'`, [auto.contactId])).rows).toEqual([{ initiator: 'assistant', status: 'sent' }]);
+    await arrivedAgo(auto.inquiryId, DAY_5);
+
+    // (b) the referral came by lead email: the person carries the system note of that email, which nobody wrote
+    const email = leadAddress();
+    const mail = { to: inbox, from: 'Zillow Leads <leads@zillow.com>', dkim: [{ domain: 'zillow.com', result: 'pass' }], text: labelledBody({ name: 'Zed Morrow', email, phone: randomPhone(), property: '4 Alder Way', message: 'Moving in June.' }) };
+    expect(outcomeOf(await postLeadEmail(h, mail))).toBe('lead_created');
+    const [mailed] = await contactsWith(h, w.tenantId, email);
+    const mailedOwner = await accept(mailed!);
+    const mailedInquiry = (await h.su.query<{ id: string; lead_source_id: string }>('SELECT id, lead_source_id FROM lead_inquiries WHERE contact_id = $1', [mailed])).rows;
+    expect(mailedInquiry).toEqual([{ id: expect.any(String), lead_source_id: referral.id }]);
+    expect((await h.su.query(`SELECT source, author_user_id FROM notes WHERE contact_id = $1`, [mailed])).rows).toEqual([{ source: 'lead_email', author_user_id: null }]);
+    await arrivedAgo(mailedInquiry[0]!.id, DAY_5);
+
+    // (c) a person's text that did not reach the client (provider fixture: the status a failure report leaves)
+    const failed = await referralLead({ fullName: 'Abe Linden' });
+    await arrivedAgo(failed.inquiryId, DAY_5);
+    await grantConsent(failed.owner, failed.contactId, 'sms');
+    expect((await sendText(failed.owner, failed.contactId, 'Hello, are you still looking?')).body.result).toBe('sent');
+    await h.su.query(`UPDATE messages SET status = 'failed' WHERE contact_id = $1 AND initiator = 'human'`, [failed.contactId]);
+
+    // (d) the agent logged a call six days ago, after the first referral; the program then sent the person again
+    const again = await referralLead({ fullName: 'Bea Corwin' });
+    await arrivedAgo(again.inquiryId, '12 days');
+    expect((await call(again.owner, 'POST', `/contacts/${again.contactId}/activities`, { kind: 'call', direction: 'outbound', at: new Date(Date.now() - 6 * 86_400_000).toISOString(), outcome: 'connected' })).status).toBe(201);
+    const second = await arrive(referral.token, { fullName: 'Bea Corwin', phones: [again.phone] });
+    expect([second.contactId, second.outcome]).toEqual([again.contactId, 'reinquiry']); // an owned person keeps their owner (R-OWN-20)
+    await arrivedAgo(second.inquiryId, DAY_5);
+
+    await remind();
+    expect((await tasksOf(auto.contactId)).map((t) => [t.id, t.assignee_user_id])).toEqual([[referralUpdateTaskId(auto.inquiryId), auto.owner.userId]]);
+    expect((await tasksOf(mailed!)).map((t) => [t.id, t.assignee_user_id])).toEqual([[referralUpdateTaskId(mailedInquiry[0]!.id), mailedOwner.userId]]);
+    expect((await tasksOf(failed.contactId)).map((t) => t.id)).toEqual([referralUpdateTaskId(failed.inquiryId)]);
+    // the task is for the NEWEST referral inquiry
+    expect((await tasksOf(again.contactId)).map((t) => t.id)).toEqual([referralUpdateTaskId(second.inquiryId)]);
+  });
+
+  it('R-LSRC-11 E1272: one open task per person, not per inquiry: a second referral inquiry adds none while the first task is open (even renamed); once it is done the newer inquiry gets its own; one inquiry never gets a second task', async () => {
+    const lead = await referralLead({ fullName: 'Cal Dorsey' });
+    await arrivedAgo(lead.inquiryId, '9 days');
+    await remind();
+    const [t1] = await tasksOf(lead.contactId);
+    expect(t1).toMatchObject({ id: referralUpdateTaskId(lead.inquiryId), status: 'open' });
+
+    // the program sends the same person again; five days pass with no update
+    const second = await arrive(referral.token, { fullName: 'Cal Dorsey', phones: [lead.phone] });
+    expect([second.contactId, second.outcome]).toEqual([lead.contactId, 'reinquiry']);
+    await arrivedAgo(second.inquiryId, DAY_5);
+    await remind();
+    expect((await tasksOf(lead.contactId)).map((t) => t.id)).toEqual([t1!.id]);
+    // the agent renames the open task: it is still the person's open referral task
+    expect((await call(lead.owner, 'PATCH', `/tasks/${t1!.id}`, { title: 'Send the program its update' })).status).toBe(200);
+    await remind();
+    expect((await tasksOf(lead.contactId)).map((t) => t.id)).toEqual([t1!.id]);
+
+    // the agent finishes it without logging anything: the newer inquiry is still without an update, and gets its own task
+    expect((await call(lead.owner, 'PATCH', `/tasks/${t1!.id}`, { status: 'done' })).status).toBe(200);
+    await remind();
+    expect((await tasksOf(lead.contactId)).map((t) => [t.id, t.status])).toEqual([[t1!.id, 'done'], [referralUpdateTaskId(second.inquiryId), 'open']]);
+
+    // finished too: neither inquiry is ever reminded twice
+    expect((await call(lead.owner, 'PATCH', `/tasks/${referralUpdateTaskId(second.inquiryId)}`, { status: 'done' })).status).toBe(200);
+    await remind();
+    await remind();
+    expect((await tasksOf(lead.contactId)).map((t) => t.status)).toEqual(['done', 'done']);
+  });
+
+  it('R-LSRC-11 E1273: only a source the Owner marked "referral"; a fingerprint duplicate does not restart the five days; a person nobody owns waits for an owner; an inquiry older than the look-back gets nothing; another team is never touched', async () => {
+    // a portal lead (the world's own source, kind "portal"): never
+    const portal = await arrive(w.token, { fullName: 'Dee Hartwell' });
+    await accept(portal.contactId);
+    await arrivedAgo(portal.inquiryId, DAY_5);
+
+    // the same referral sent twice in one minute: the second row is a duplicate and is not "the newest inquiry"
+    const twice = await referralLead({ fullName: 'Eli Navarro' });
+    const dup = await arrive(referral.token, { fullName: 'Eli Navarro', phones: [twice.phone] });
+    expect(dup.outcome).toBe('duplicate_ignored');
+    await arrivedAgo(twice.inquiryId, DAY_5);
+
+    // released to the pond: nobody answers for it
+    const pond = await referralLead({ fullName: 'Fay Ostrand' });
+    expect((await command(pond.owner, pond.contactId, 'release', { reason: 'not_a_fit' })).status).toBe(200);
+    expect((await contactState(h, pond.contactId)).ownership_state).toBe('in_pond');
+    await arrivedAgo(pond.inquiryId, DAY_5);
+
+    // arrived three weeks ago: outside the look-back
+    const old = await referralLead({ fullName: 'Gus Penhale' });
+    await arrivedAgo(old.inquiryId, '21 days');
+
+    // another team with a due referral of its own
+    const other = await leadsWorld(h, { agents: 1 });
+    const theirs = await call<{ source: { id: string }; ingestToken: string }>(other.owner, 'POST', '/lead-sources', { name: 'Their referrals', kind: 'referral' });
+    expect(theirs.status).toBe(201);
+    const far = await arrive(theirs.body.ingestToken, { fullName: 'Hal Quimby' });
+    const farOwner = await accept(far.contactId, other.agents);
+    await arrivedAgo(far.inquiryId, DAY_5);
+
+    await remind();
+    expect(await tasksOf(portal.contactId)).toEqual([]);
+    expect((await tasksOf(twice.contactId)).map((t) => t.id)).toEqual([referralUpdateTaskId(twice.inquiryId)]);
+    expect(await tasksOf(pond.contactId)).toEqual([]);
+    expect(await tasksOf(old.contactId)).toEqual([]);
+    expect(await tasksOf(far.contactId)).toEqual([]);
+
+    // the Owner hands the pond lead to an agent: the next run gives that agent the task
+    expect((await command(w.owner, pond.contactId, 'reassign', { toUserId: w.agents[1]!.userId })).status).toBe(200);
+    await remind();
+    expect((await tasksOf(pond.contactId)).map((t) => [t.id, t.assignee_user_id])).toEqual([[referralUpdateTaskId(pond.inquiryId), w.agents[1]!.userId]]);
+
+    // the other team's own run opens its own task, for its own agent
+    await remind(other.tenantId);
+    expect((await tasksOf(far.contactId)).map((t) => [t.title, t.assignee_user_id])).toEqual([['Update this referral', farOwner.userId]]);
+  });
+});
