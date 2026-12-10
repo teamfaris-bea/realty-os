@@ -205,7 +205,8 @@ export async function registerNoteRoutes(app: FastifyInstance): Promise<void> {
     const actor = req.actor as UserActor;
     const before = await peopleTx(req, (tx) => repo.note(tx, req.params.id));
     if (!before || !before.contact_id) throw new AppError('NOT_FOUND');
-    if (before.source === 'import' || before.source === 'call_summary') throw new AppError('NOTE_READ_ONLY');
+    // (R-LEM-13: a lead email's note is the lead's words as a system relayed them; nobody edits it either)
+    if (before.source === 'import' || before.source === 'call_summary' || before.source === 'lead_email') throw new AppError('NOTE_READ_ONLY');
     if (before.author_user_id !== actor.userId) throw new AppError('NOTE_AUTHOR_ONLY');
     const b = req.body;
     if ((b.activityAt !== undefined || b.activityDirection !== undefined || b.activityOutcome !== undefined) && before.source !== 'logged_activity') {

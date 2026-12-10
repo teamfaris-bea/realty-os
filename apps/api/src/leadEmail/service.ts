@@ -11,12 +11,15 @@
 //     address, inquiry with the lead source, routing through the ownership engine (offer, SLA timers, feed card),
 //     and the 60-second first response job (to the LEAD's own points: the portal's From address is never a
 //     contact point; opted-out addresses are never auto-messaged, D1, decided at send time by the gate)
+//     and one system note on the person's timeline for that inquiry (R-LEM-13, migration 0128: written from what
+//     the intake stored, so after its sign-in token redaction; none for an inquiry the intake ignored as a duplicate)
 //     anything else ⇒ held in "Needs review" with the reason; nothing is created, routed or sent (E153). A held
 //     email keeps the tenant-HMACs of the addresses it names (point_hmacs, keyed as intake keys a contact's
 //     points; never an address): erasing a person purges every held email naming one of their addresses, and the
 //     retention sweep expires held content after 30 days (batch 5 review F2, migration 0041, R-DATA-4, R-DATA-3).
 // acceptReview / discardReview: an Owner/Admin/Team Lead (role re-read under the system actor) decides a held email.
-// Accepting goes through the same intake, audited, WITHOUT an autonomous first response (R-INBOX-9).
+// Accepting goes through the same intake, audited, WITHOUT an autonomous first response (R-INBOX-9). The same note is
+// written for the inquiry it makes (no author: the reviewer did not write the lead's words).
 //
 // Personal mailboxes and forwarding (R-LEM-11, R-LEM-12):
 //   - mail From a consumer mailbox domain (a lead forwarded by hand) is held PERSONAL_MAILBOX and only its forwarded
@@ -34,6 +37,7 @@ import { audit, redactDiff, redactSnapshot } from '../audit.js';
 import type { EnvelopeService } from '../crypto/envelope.js';
 import { AppError } from '../errors.js';
 import { type IngestResult, identifiersOf, ingestInquiryInTx } from '../leads/intake.js';
+import { redactSignInTokens } from '../portal/shared/redact.js';
 import { systemActor } from '../worker/systemActor.js';
 import { type LeadEmailInbound, inboundAddress, keyFromRecipients } from './formats.js';
 import { type ParseInput, type ParseResult, type ParsedLead, normalizeBody, parseLeadEmail } from './parse/index.js';
@@ -52,6 +56,8 @@ const sha256 = (s: string) => createHash('sha256').update(s, 'utf8').digest();
 /** Stored (encrypted) review content is capped well below the parser's input cap. */
 export const STORED_TEXT_CHARS = 20_000;
 export const MAX_SENDER_DOMAINS = 10;
+/** notes.body holds at most 20,000 characters (0001). */
+const NOTE_BODY_CHARS = 20_000;
 
 // ---- receiving ------------------------------------------------------------------------------------------
 
@@ -113,6 +119,30 @@ function inquiryOf(lead: ParsedLead, points: { phones: string[]; emails: string[
   };
 }
 
+/** The body of a lead email's timeline note (R-LEM-13): the lead source as stored, the property line, the message. */
+function leadEmailNoteBody(stored: { source_name: string; property_text: string | null; message: string | null }): string {
+  const lines = [`Lead email · ${stored.source_name}`];
+  if (stored.property_text) lines.push(`Property: ${stored.property_text}`);
+  if (stored.message) lines.push(stored.message);
+  // the stored words were redacted by the intake; the same pass again costs nothing and changes nothing already replaced
+  return redactSignInTokens(lines.join('\n')).text.slice(0, NOTE_BODY_CHARS);
+}
+
+/**
+ * R-LEM-13: one system note on the person for the inquiry a lead email just made (a new person, an attach or a
+ * returning lead). It is written from what the intake STORED for that inquiry, never from the parse: the intake
+ * replaces a quoted client-portal sign-in token before it stores the message and the property text (B18S-2), so the
+ * note can never hold one in clear. An inquiry the intake ignored as a duplicate (`duplicate_ignored`) gets no note:
+ * the first one already has it. The note has no author, is read-only (0128), and is never a human update, a human
+ * touch or an agent's note (R-LEM-13 lists the readers that leave it out).
+ */
+async function noteLeadEmail(tx: Tx, deps: LeadEmailDeps, res: IngestResult): Promise<void> {
+  if (res.outcome === 'duplicate_ignored' || res.inquiryId === null) return;
+  const stored = await repo.inquiryWords(tx, res.inquiryId);
+  if (!stored) throw new AppError('INTERNAL_ERROR'); // the inquiry was written in this transaction
+  await repo.insertLeadEmailNote(tx, deps.ids.next<'NoteId'>(), res.contactId, leadEmailNoteBody(stored));
+}
+
 const emptyLead = (): ParsedLead => ({ format: 'generic', name: null, phones: [], emails: [], message: null, property: null, listingId: null, postalCode: null, leadType: 'general' });
 
 /** Steps 1-4 for a resolved inbox. Throws only for unexpected failures (the webhook marks the event failed). */
@@ -151,6 +181,7 @@ async function receiveInTx(tx: Tx, actor: SystemActor, deps: LeadEmailDeps, reso
 
   if (hold === null && parsed.ok && lead) {
     const res: IngestResult = await ingestInquiryInTx(tx, actor, inquiryOf(lead, points, inbox.lead_source_id, `lead-email:${key.toString('hex').slice(0, 40)}`), now, { envelope: deps.envelope, ids: deps.ids }, { parse: { status: 'parsed', evidence: evidenceOf(lead) } });
+    await noteLeadEmail(tx, deps, res);
     await repo.claimMessage(tx, { ...base, status: 'lead_created', holdCode: null, parserKind: lead.format, contentEnc: null, parsedEnc: null, pointHmacs: [], contactId: res.contactId, inquiryId: res.inquiryId });
     return { outcome: 'lead_created', contactId: res.contactId };
   }
@@ -436,6 +467,7 @@ export async function acceptReview(deps: LeadEmailDeps, actor: UserActor, id: st
       // R-INBOX-9: an email that was not verified never gets an autonomous reply, even once a person accepted it
       { firstResponse: false, ...(parsedLead ? { parse: { status: 'parsed' as const, evidence: { ...evidenceOf(parsedLead), reviewed_by_user_id: actor.userId } } } : {}) },
     );
+    await noteLeadEmail(tx, deps, res);
     await repo.decide(tx, m.id, { status: 'accepted', userId: actor.userId, contactId: res.contactId, inquiryId: res.inquiryId });
     await audit(tx, sys, {
       action: 'lead_email.review_accepted',
