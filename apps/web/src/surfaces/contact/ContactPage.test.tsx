@@ -310,7 +310,7 @@ describe('Contact: full view', () => {
     expect(comps).toHaveTextContent('Promise: Send the comps · Overdue');
   });
 
-  it('adds a promise from the contact page in the sheet, and a task line shows on the timeline', async () => {
+  it('R-DAY-6: adds a promise from the contact page in the sheet, and a task line shows on the timeline', async () => {
     const c = fullContact();
     const at = iso(-600_000);
     const task = { id: '01900000-0000-7000-8000-0000000000e3', type: 'task', occurredAt: at, actor: { userId: IDS.me, displayName: 'Ava Agent' }, detail: 'promise:open', preview: 'Send the comps', note: null, provenance: 'native' };

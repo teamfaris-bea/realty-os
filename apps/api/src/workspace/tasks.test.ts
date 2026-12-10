@@ -194,7 +194,7 @@ describe('appointments and outcomes', () => {
     expect((await feedOf(a)).all.some((x) => x.subjectId === id)).toBe(false);
   });
 
-  it('a person records a promise: it lists by kind, shows on the timeline, and Done moves that line', async () => {
+  it('R-DAY-6 R-DAY-8 E1254 E1256: a person records a promise: it lists by kind, shows on the timeline, and Done moves that line', async () => {
     const a = w.agents[0]!;
     const b = w.agents[1]!;
     const ca = await contactOf(a, { firstName: 'Sam' });

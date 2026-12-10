@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { taskTimelineText } from './taskTimeline.js';
 
-describe('task timeline sentence', () => {
+describe('R-DAY-6: task timeline sentence', () => {
   it('names an open promise and a kept one', () => {
     expect(taskTimelineText('promise:open', 'Send the comps')).toBe('Promise: Send the comps');
     expect(taskTimelineText('promise:done', 'Send the comps')).toBe('Promise kept: Send the comps');

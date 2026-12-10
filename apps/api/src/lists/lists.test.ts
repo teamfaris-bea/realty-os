@@ -155,7 +155,7 @@ describe('saved smart lists (R-PAR-27)', () => {
 });
 
 describe('stage counts (pipeline board)', () => {
-  it('counts the eight stages for people the caller can see, and an owner filter does not widen that', async () => {
+  it('R-DAY-7 E1255: counts the eight stages for people the caller can see, and an owner filter does not widen that', async () => {
     const id = await createContact(w.agentA, 'Stage Board Person');
     const moved = await call(w.agentA, 'POST', `/contacts/${id}/stage`, { stage: 'connected' });
     expect(moved.status).toBe(200);
@@ -176,9 +176,11 @@ describe('stage counts (pipeline board)', () => {
     const byList = await call<{ counts: { stage: string; count: number }[] }>(w.agentA, 'GET', `/people/stage-counts?list=${list.body.list.id}`);
     expect(byList.body.counts.find((c) => c.stage === 'connected')!.count).toBe(connected.length);
     expect(byList.body.counts.filter((c) => c.stage !== 'connected').every((c) => c.count === 0)).toBe(true);
+    // the query is strict: a key the route does not know is refused, not ignored
+    expect((await call(w.agentA, 'GET', '/people/stage-counts?stage=connected')).status).toBe(422);
   });
 
-  it('R-PAR-29: a stage count stops at the cap in SQL, the same LIMIT a people count uses', async () => {
+  it('R-PAR-29 R-DAY-7: a stage count stops at the cap in SQL, the same LIMIT a people count uses', async () => {
     for (let i = 0; i < 3; i++) await createContact(w.agentA, `Cap Person ${i}`);
     const rows = await withTenantTx(w.agentA.actor(), async (tx) => stageCounts(tx, await planFor(tx, { v: 1, all: [] }), 1, 'book'), { db: h.database });
     for (const row of rows) expect(row.n).toBeLessThanOrEqual(2);

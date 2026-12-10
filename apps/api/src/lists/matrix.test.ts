@@ -72,7 +72,7 @@ describe('R-PERM-1 route × role matrix (lists routes)', () => {
     expect(got).toEqual(want);
   });
 
-  it('R-PERM-1 R-PAR-17 R-PAR-27: custom_field.manage and smart_list.* routes', async () => {
+  it('R-PERM-1 R-PAR-17 R-PAR-27 R-DAY-7: custom_field.manage and smart_list.* routes, the board\'s stage counts among them', async () => {
     const got: Record<string, string> = {};
     const want: Record<string, string> = {};
     for (const role of ROLES) {
@@ -86,7 +86,8 @@ describe('R-PERM-1 route × role matrix (lists routes)', () => {
       got[`${role} GET /people`] = outcome(await call(c, 'GET', '/people'));
       got[`${role} POST /people/count`] = outcome(await call(c, 'POST', '/people/count', { definition: { v: 1 } }));
       got[`${role} GET /people/filter-options`] = outcome(await call(c, 'GET', '/people/filter-options'));
-      want[`${role} GET /people`] = want[`${role} POST /people/count`] = want[`${role} GET /people/filter-options`] = expected(role, 'smart_list.personal', {});
+      got[`${role} GET /people/stage-counts`] = outcome(await call(c, 'GET', '/people/stage-counts'));
+      want[`${role} GET /people`] = want[`${role} POST /people/count`] = want[`${role} GET /people/filter-options`] = want[`${role} GET /people/stage-counts`] = expected(role, 'smart_list.personal', {});
       got[`${role} GET /tags`] = outcome(await call(c, 'GET', '/tags'));
       got[`${role} GET /custom-fields`] = outcome(await call(c, 'GET', '/custom-fields'));
       got[`${role} GET /smart-lists`] = outcome(await call(c, 'GET', '/smart-lists'));
