@@ -1,4 +1,4 @@
--- Lead email: the timeline note (DATA_MODEL R-LEM-13; security notes: docs/ARCHITECTURE.md §21.92).
+-- Lead email: the timeline note (DATA_MODEL R-LEM-13; security notes: docs/ARCHITECTURE.md §21.94).
 --
 -- When a lead email becomes an inquiry on a person, the intake leaves one note on that person so the words of the
 -- email are on their timeline. This migration only makes room for that note:
