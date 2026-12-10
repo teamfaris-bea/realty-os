@@ -1,7 +1,8 @@
 // Promises: open promise tasks, overdue first, one tap to mark done. A Team Lead (and Owner or
 // Admin) sees every promise their role can see and can narrow to one agent. Reschedule sets the
-// due time. Log a call opens the person page's own Log sheet (notes/LogSheet.tsx; R-DAY-3): it asks
-// what happened, and its save carries a noteId, so a retry is the same note. This page posts no log.
+// due time. One read answers at most 200 promises; at that length the page says so (R-DAY-9). Log a
+// call opens the person page's own Log sheet (notes/LogSheet.tsx; R-DAY-3): it asks what happened, and
+// its save carries a noteId, so a retry is the same note. This page posts no log.
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { type FormEvent, type ReactNode, useId, useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -17,6 +18,8 @@ import { useFilterOptions } from '../people/api.js';
 import { promiseBands } from './bands.js';
 
 const WIDE = new Set(['owner', 'admin', 'team_lead']);
+/** The most rows one read of GET /tasks answers. An answer this long may not be the whole list (R-DAY-9). */
+const LIST_LIMIT = 200;
 
 export default function PromisesPage() {
   return (
@@ -33,13 +36,15 @@ function Promises() {
   const wide = WIDE.has(session?.tenant?.role ?? '');
   const [agent, setAgent] = useState('');
   const options = useFilterOptions(wide);
-  const q = new URLSearchParams({ status: 'open', kind: 'promise', limit: '200', scope: wide ? 'visible' : 'mine' });
+  const q = new URLSearchParams({ status: 'open', kind: 'promise', limit: String(LIST_LIMIT), scope: wide ? 'visible' : 'mine' });
   if (agent) q.set('assigneeUserId', agent);
   const tasks = useQuery<{ tasks: TaskView[] }, ApiError>({
     queryKey: ['tasks', 'promises', wide ? 'visible' : 'mine', agent],
     queryFn: ({ signal }) => api.get<{ tasks: TaskView[] }>(`/tasks?${q.toString()}`, { signal }),
   });
   const bands = promiseBands(tasks.data?.tasks ?? [], now);
+  // the route has no "more" flag: an answer as long as the limit is the first 200 and maybe not all of them
+  const atLimit = (tasks.data?.tasks.length ?? 0) >= LIST_LIMIT;
 
   return (
     <div className="mx-auto flex w-full max-w-2xl flex-col gap-6 md:mx-0">
@@ -62,6 +67,11 @@ function Promises() {
       {tasks.isPending ? <p className="text-[15px] text-ink-muted">Loading</p> : null}
       {tasks.isError ? <Notice tone="error">{messageFor(tasks.error, AGENT_ERROR_MESSAGES)}</Notice> : null}
       {tasks.data && tasks.data.tasks.length === 0 ? <EmptyState icon="check" title="No open promises" /> : null}
+      {atLimit ? (
+        <Notice tone="info">
+          Only the first {LIST_LIMIT} open promises are shown; there may be more. {wide && !agent ? 'Choose an agent to narrow the list.' : 'The rest show as these are marked done.'}
+        </Notice>
+      ) : null}
       {bands.map((b) => (
         <Band key={b.key} title={b.title} overdue={b.key === 'overdue'}>
           {b.tasks.map((t) => (

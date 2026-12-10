@@ -120,3 +120,47 @@ describe('Promises', () => {
     expect(fake.callsTo(ACTIVITIES).every((c) => typeof (c.body as { noteId?: string }).noteId === 'string')).toBe(true);
   });
 });
+
+describe('Promises: the list stops at 200 rows and says so (R-DAY-9)', () => {
+  const BLAKE = '01900000-0000-7000-8000-0000000000bb';
+  const many = (n: number, over: Partial<TaskView> = {}) =>
+    Array.from({ length: n }, (_, i) => task({ id: `01900000-0000-7000-8000-${String(i + 1).padStart(12, '0')}`, title: `Promise ${i + 1}`, dueAt: iso((i + 1) * 3_600_000), ...over }));
+  const FIRST_200 = /Only the first 200 open promises are shown/;
+
+  it('R-DAY-9 E1258: an agent whose answer is at the limit reads one line that only the first 200 are shown', async () => {
+    mount(many(200));
+    expect(await screen.findByText('Promise 200')).toBeInTheDocument();
+    const lines = screen.getAllByText(FIRST_200);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toHaveTextContent('Only the first 200 open promises are shown; there may be more. The rest show as these are marked done.');
+    // an agent has no Agent filter, so the line does not tell them to use one
+    expect(screen.queryByLabelText('Agent')).toBeNull();
+    expect(lines[0]).not.toHaveTextContent(/agent/i);
+  });
+
+  it('R-DAY-9: 199 rows is the whole list, and nothing says it was cut', async () => {
+    mount(many(199));
+    expect(await screen.findByText('Promise 199')).toBeInTheDocument();
+    expect(screen.queryByText(FIRST_200)).toBeNull();
+  });
+
+  it('R-DAY-9 E1258: a Team Lead at the limit is told to narrow by agent; choosing an agent with fewer promises takes the line away', async () => {
+    const s = sessionFixture();
+    const tenant = { ...s.tenant!, role: 'team_lead' as const };
+    const fake = new FakeFetch()
+      .on('GET /auth/session', { status: 200, body: { ...s, tenant, tenants: [tenant] } })
+      .on('GET /people/filter-options', { status: 200, body: { sources: [], members: [{ userId: BLAKE, name: 'Blake Chen', role: 'agent', active: true }] } })
+      .on('GET /tasks?status=open&kind=promise&limit=200&scope=visible', { status: 200, body: { tasks: many(200) } })
+      .on(`GET /tasks?status=open&kind=promise&limit=200&scope=visible&assigneeUserId=${BLAKE}`, { status: 200, body: { tasks: many(3, { assigneeUserId: BLAKE }) } });
+    renderApp({ fake, path: '/promises', table: tableWith(promisesSurface) });
+    expect(await screen.findByText('Promise 200')).toBeInTheDocument();
+    const lines = screen.getAllByText(FIRST_200);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toHaveTextContent('Only the first 200 open promises are shown; there may be more. Choose an agent to narrow the list.');
+    const u = userEvent.setup();
+    await u.selectOptions(screen.getByLabelText('Agent'), 'Blake Chen');
+    await waitFor(() => expect(screen.queryByText('Promise 200')).toBeNull());
+    expect(await screen.findByText('Promise 3')).toBeInTheDocument();
+    expect(screen.queryByText(FIRST_200)).toBeNull();
+  });
+});
