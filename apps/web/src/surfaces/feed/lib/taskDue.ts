@@ -1,13 +1,12 @@
 // When a task is due, for the screens that list tasks (Tasks, Promises, the contact page's Tasks; R-DAY-4).
 //
-// The deadline is core's own (`taskDeadline`, the rule Today and the team queue use: R-TODAY-3, R-TODAY-19, R-TEAMQ-4):
+// The deadline is core's (`taskDeadline`, the rule Today and the team queue use: R-TODAY-3, R-TODAY-19, R-TEAMQ-4):
 // a timed task's due instant; for an ALL-DAY task the end of its due day in the task's own zone. So an all-day task
 // is due through its whole day, wherever the viewer is, and is overdue only once that day has ended there. It used to
 // be called overdue from 00:00 of its day, because its stored instant was compared like a timed one.
 //
 // An all-day task has no time, so none is shown: its date is said as a day, read in the task's zone.
-import { DAY_MS, ianaZone, instant, startOfLocalDay } from '@realty/core/foundation';
-import { taskDeadline } from '@realty/core/priority';
+import { DAY_MS, addLocalDays, ianaZone, instant, startOfLocalDay } from '@realty/core/foundation';
 import { formatDateTime } from './format.js';
 import type { TaskView } from './types.js';
 
@@ -21,9 +20,11 @@ export function allDayWindow(t: TaskDue): { start: number; end: number } | null 
   const at = instant(ms);
   // a zone this device does not know is treated as no zone (core: the 24 hours from the due instant)
   const zone = ianaZone(t.dueTz);
-  const end = taskDeadline({ dueAt: at, dueAllDay: true, dueTz: zone });
-  if (end === null) return null;
-  return { start: zone === null ? end - DAY_MS : startOfLocalDay(at, zone), end };
+  // core's `taskDeadline` for an all-day task, written on the foundation helpers: `@realty/core/priority` is not loaded
+  // in the browser (src/test/coreRuntimeImports.test.ts). taskDue.test.ts holds the two equal.
+  if (zone === null) return { start: at, end: at + DAY_MS };
+  const start = startOfLocalDay(at, zone);
+  return { start, end: addLocalDays(start, 1, zone) };
 }
 
 /**
