@@ -310,6 +310,46 @@ describe('Contact: full view', () => {
     expect(comps).toHaveTextContent('Promise: Send the comps · Overdue');
   });
 
+  describe('R-DAY-10: a promise in Tasks links to Promises only when it is listed there for the viewer', () => {
+    const BLAKE = '01900000-0000-7000-8000-0000000000bb';
+    const tasksOf = (c: ReturnType<typeof fullContact>) => {
+      const base = { kind: 'promise', notes: null, status: 'open', completedAt: null, contact: { id: c.id, name: c.displayName }, dealId: null, listingId: null, createdByKind: 'user', needsReview: false, source: null, createdAt: iso(-86_400_000), dueAt: iso(86_400_000), dueAllDay: false, dueTz: null };
+      return [
+        { ...base, id: '01900000-0000-7000-8000-0000000ta021', title: 'Send the comps', assigneeUserId: IDS.me },
+        { ...base, id: '01900000-0000-7000-8000-0000000ta022', title: 'Call about the roof', assigneeUserId: BLAKE },
+        { ...base, id: '01900000-0000-7000-8000-0000000ta023', kind: 'todo', title: 'File the disclosure', assigneeUserId: BLAKE },
+      ];
+    };
+    const mountAs = (role: 'agent' | 'team_lead' | 'owner' | 'admin' | 'tc' | 'isa') => {
+      const c = fullContact();
+      const fake = fullFake(c).on(`GET /tasks?contactId=${c.id}&scope=visible&status=open`, { status: 200, body: { tasks: tasksOf(c) } });
+      agentApp(fake, `/contacts/${c.id}`, role);
+    };
+
+    it('R-DAY-10 E1259: for an agent, their own promise links to /promises; a teammate\'s promise is shown as plain words, not a link to a list that would not hold it', async () => {
+      mountAs('agent');
+      expect(await screen.findByRole('link', { name: 'Promise: Send the comps' })).toHaveAttribute('href', '/promises');
+      const theirs = screen.getByText('Promise: Call about the roof');
+      expect(theirs.closest('a')).toBeNull();
+      expect(screen.queryByRole('link', { name: /Call about the roof/ })).toBeNull();
+      expect(theirs.closest('li')).toHaveTextContent('Promise: Call about the roof · ');
+      // a task that is not a promise links to Tasks as before
+      expect(screen.getByRole('link', { name: 'File the disclosure' })).toHaveAttribute('href', '/tasks#task-01900000-0000-7000-8000-0000000ta023');
+    });
+
+    it.each(['team_lead', 'owner', 'admin'] as const)('R-DAY-10 E1259: for a %s, whose Promises lists the team\'s, a teammate\'s promise links to /promises', async (role) => {
+      mountAs(role);
+      expect(await screen.findByRole('link', { name: 'Promise: Call about the roof' })).toHaveAttribute('href', '/promises');
+      expect(screen.getByRole('link', { name: 'Promise: Send the comps' })).toHaveAttribute('href', '/promises');
+    });
+
+    it.each(['tc', 'isa'] as const)('R-DAY-10: for a %s, whose Promises lists only their own, a teammate\'s promise is not a link', async (role) => {
+      mountAs(role);
+      expect(await screen.findByRole('link', { name: 'Promise: Send the comps' })).toHaveAttribute('href', '/promises');
+      expect(screen.getByText('Promise: Call about the roof').closest('a')).toBeNull();
+    });
+  });
+
   it('R-DAY-6: adds a promise from the contact page in the sheet, and a task line shows on the timeline', async () => {
     const c = fullContact();
     const at = iso(-600_000);

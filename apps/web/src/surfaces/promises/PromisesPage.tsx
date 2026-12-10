@@ -16,8 +16,8 @@ import type { TaskView } from '../feed/lib/types.js';
 import { LogSheet } from '../notes/LogSheet.js';
 import { useFilterOptions } from '../people/api.js';
 import { promiseBands } from './bands.js';
+import { seesTeamPromises } from './scope.js';
 
-const WIDE = new Set(['owner', 'admin', 'team_lead']);
 /** The most rows one read of GET /tasks answers. An answer this long may not be the whole list (R-DAY-9). */
 const LIST_LIMIT = 200;
 
@@ -33,7 +33,7 @@ function Promises() {
   const api = useApi();
   const { session } = useSession();
   const now = useNow(60_000);
-  const wide = WIDE.has(session?.tenant?.role ?? '');
+  const wide = seesTeamPromises(session?.tenant?.role);
   const [agent, setAgent] = useState('');
   const options = useFilterOptions(wide);
   const q = new URLSearchParams({ status: 'open', kind: 'promise', limit: String(LIST_LIMIT), scope: wide ? 'visible' : 'mine' });

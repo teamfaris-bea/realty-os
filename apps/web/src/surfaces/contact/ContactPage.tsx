@@ -35,6 +35,7 @@ import { TextSheetProvider, useTextSheet } from '../people-edit/TextSheet.js';
 import { AddTaskButton } from './AddTaskSheet.js';
 import { taskTimelineText } from './taskTimeline.js';
 import { taskDueText, taskOverdue } from '../feed/lib/taskDue.js';
+import { listedOnPromises } from '../promises/scope.js';
 import { MergedAwayNotice, isMergedAway } from './MergedAway.js';
 import { ContactSections } from './sections.js';
 import { useContact } from './useContact.js';
@@ -338,6 +339,8 @@ function OtherItem({ item }: { item: TimelineItem }) {
 
 function ContactTasks({ contactId }: { contactId: string }) {
   const api = useApi();
+  const { session } = useSession();
+  const viewer = { userId: session?.user?.id, role: session?.tenant?.role };
   const now = useNow(60_000);
   const q = useQuery<{ tasks: TaskView[] }, ApiError>({
     queryKey: ['tasks', 'contact', contactId],
@@ -351,12 +354,21 @@ function ContactTasks({ contactId }: { contactId: string }) {
       {q.data.tasks.map((t) => {
         // R-DAY-4: core's deadline (an all-day promise is due through the end of its day in the task's zone)
         const overdue = t.kind === 'promise' && taskOverdue(t, now);
+        // R-DAY-10: this list is every open task the viewer can see about the person (scope=visible), so it can
+        // hold a teammate's promise. /promises lists only the viewer's own unless their role sees the team's: a
+        // promise that would not be there is shown as words, not as a link to a list without it.
+        const linked = t.kind !== 'promise' || listedOnPromises(t, viewer);
+        const tone = overdue ? 'font-medium text-danger' : '';
         return (
           <li key={t.id}>
-            <Link to={t.kind === 'promise' ? '/promises' : `/tasks#task-${t.id}`} className={`inline-flex min-h-tap items-center hover:underline ${overdue ? 'font-medium text-danger' : ''}`}>
-              {t.kind === 'promise' ? 'Promise: ' : ''}
-              {t.title}
-            </Link>
+            {linked ? (
+              <Link to={t.kind === 'promise' ? '/promises' : `/tasks#task-${t.id}`} className={`inline-flex min-h-tap items-center hover:underline ${tone}`}>
+                {t.kind === 'promise' ? 'Promise: ' : ''}
+                {t.title}
+              </Link>
+            ) : (
+              <span className={`inline-flex min-h-tap items-center ${tone}`}>Promise: {t.title}</span>
+            )}
             <span className={overdue ? 'text-danger' : 'text-ink-muted'}> · {overdue ? 'Overdue' : (taskDueText(t) ?? (t.needsReview ? 'needs a date' : 'no date'))}</span>
           </li>
         );
