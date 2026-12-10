@@ -96,7 +96,8 @@ export type IsaEvent =
   | { type: 'model_output'; at: Instant; epoch: number; decision: Decision }
   | { type: 'model_failed'; at: Instant; epoch: number; reason: 'schema' | 'provider' }
   /** The server gives up the pending model call of a start or a follow-up without an answer: the message would be
-   *  refused at send for want of consent evidence (R-ISA-9), so no call is made. Nothing waits on the model after it. */
+   *  refused at send for want of consent evidence (R-ISA-9), so no call is made; or the provider failed and the call is
+   *  not retried (R-ISA-20). Nothing waits on the model after it. */
   | { type: 'model_dropped'; at: Instant; epoch: number }
   | { type: 'send_result'; at: Instant; messageId: string; messageKind: IsaMessageKind; status: 'sent' | 'delivered' | 'failed' | 'undelivered' | 'blocked' | 'canceled' | 'dispatch_unknown'; reasonCodes?: readonly string[];
       /** the provider accepted the message (it holds a provider reference): a later 'failed' still left (b12 recheck R12) */

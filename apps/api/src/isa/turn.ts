@@ -482,8 +482,17 @@ async function txB(deps: TurnDeps, tenantId: string, pre: Prepared, m: { runId: 
     const ctx = await contextFor(tx, a, now);
     const env = { tx, deps, actor: actor(tenantId), ctx, now, turnId: pre.turnId, pinnedSeq: pre.pinnedSeq, bundle: pre.bundle };
     if (parsed === null || !parsed.ok) {
-      const r = step(a.machine, { type: 'model_failed', at: now, epoch: a.epoch, reason: parsed === null ? 'provider' : 'schema' }, ctx.facts);
+      let r = step(a.machine, { type: 'model_failed', at: now, epoch: a.epoch, reason: parsed === null ? 'provider' : 'schema' }, ctx.facts);
       const repair = r.actions.some((x) => x.kind === 'await_model');
+      // b19 second review, F8: a provider failure is not repaired (one reservation is one request, E903; the repair call
+      // answers a schema failure only), so no answer will come for this turn. When no message of the person waits on it
+      // (a start or a follow-up), the machine drops the pending call: it stops awaiting the model, which would make core
+      // ignore every later follow-up, and the next follow-up is scheduled at the cadence. That follow-up is a turn of its
+      // own and reserves its call first; nothing is retried here. A turn answering the person's message is left as it was.
+      if (parsed === null && r.state.ended === null && r.state.awaitingModel && !r.state.inboundUnanswered) {
+        const dropped = step(r.state, { type: 'model_dropped', at: now, epoch: a.epoch }, ctx.facts);
+        r = { state: dropped.state, actions: [...r.actions.filter((x) => x.kind !== 'await_model'), ...dropped.actions] };
+      }
       await applyActionsInTx(env, { state: r.state, actions: r.actions.filter((x) => x.kind !== 'await_model') });
       if (repair && m.repairAllowed && parsed !== null) {
         // E906: the turn is in its repair phase; a retry that adopts it again makes the repair call, not a second first call
