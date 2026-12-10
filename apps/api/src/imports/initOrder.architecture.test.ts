@@ -60,7 +60,28 @@ describe('api/imports module init order', () => {
 
   it('R-IMPORT-4: cma/deps.ts takes its comms names from their own modules, not the comms/index.ts barrel', () => {
     expect(GRAPH.get('cma/deps.ts')).not.toContain('comms/index.ts');
-    expect(GRAPH.get('cma/deps.ts')).toEqual(expect.arrayContaining(['comms/gateInput.ts', 'comms/compose.ts', 'comms/runtime.ts', 'comms/dispatch.ts']));
+    // b19 second review, F4: the two comms modules of the send path moved to cma/sendDeps.ts (share.ts alone takes them),
+    // each still from its own module and never from the barrel
+    expect(GRAPH.get('cma/deps.ts')).toEqual(expect.arrayContaining(['comms/gateInput.ts', 'comms/runtime.ts']));
+    expect(GRAPH.get('cma/sendDeps.ts')).not.toContain('comms/index.ts');
+    expect(GRAPH.get('cma/sendDeps.ts')).toEqual(expect.arrayContaining(['comms/compose.ts', 'comms/dispatch.ts']));
+  });
+
+  it('R-PUSH-13 R-CMA-7: comms/dispatch.ts imports the held CMA share check statically, and nothing that check loads leads back to dispatch (no lazy import is needed)', () => {
+    expect(GRAPH.get('comms/dispatch.ts')).toContain('cma/retap.ts');
+    expect(SOURCES.has('cma/heldShareAtSend.ts')).toBe(false);
+    // cma/deps.ts, the seam every file of module 71 imports, no longer reaches the send path
+    expect(GRAPH.get('cma/deps.ts')).not.toContain('comms/dispatch.ts');
+    expect(GRAPH.get('cma/deps.ts')).not.toContain('comms/compose.ts');
+    const reaches = (from: string, to: string): boolean => {
+      const seen = new Set([from]);
+      const queue = [from];
+      while (queue.length > 0) for (const t of GRAPH.get(queue.shift()!) ?? []) { if (t === to) return true; if (!seen.has(t)) { seen.add(t); queue.push(t); } }
+      return false;
+    };
+    expect(reaches('cma/retap.ts', 'comms/dispatch.ts')).toBe(false);
+    // the probe: the module's send path does lead to dispatch, so the scan would see a path if there were one
+    expect(reaches('cma/share.ts', 'comms/dispatch.ts')).toBe(true);
   });
 
   it('the scan finds a cycle when there is one, and reads every load-import form (probe)', () => {

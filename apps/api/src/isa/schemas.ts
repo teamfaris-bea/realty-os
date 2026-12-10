@@ -153,6 +153,8 @@ export const PanelResponse = z.object({
   consent: z.array(z.object({ channel: z.enum(CHANNELS), sentence: z.string() })),
   zones: z.object({ zones: z.array(z.string()), source: z.enum(['explicit', 'union']), sentence: z.string() }),
   nextAllowedSendAt: Iso.nullable(),
+  // a turn waits at a daily model-call budget (nothing written or sent): said in words, never as nextAllowedSendAt
+  budgetHold: z.object({ code: z.string(), sentence: z.string() }).nullable(),
   capsSentence: z.string(),
   lastDecision: z.object({ status: z.string(), codes: z.array(z.string()), at: Iso, sentence: z.string() }).nullable(),
   factsSent: z.array(z.object({ factKind: z.string(), listingId: z.uuid().nullable(), sentAt: Iso, source: z.string().nullable(), asOf: Iso.nullable() })),

@@ -13,6 +13,8 @@ describe('the AI ISA web contract (isaWeb/webContract.json)', () => {
     const cases: [string, unknown][] = [
       ['GET /contacts/:id/ai-isa', panel()],
       ['GET /contacts/:id/ai-isa', panel({ state: 'paused' })],
+      // a turn waiting at a daily AI budget: the panel's own field, never a time in nextAllowedSendAt
+      ['GET /contacts/:id/ai-isa', panel({ budgetHold: { code: 'ISA_MODEL_PERSON_DAILY_LIMIT', sentence: "AI care is waiting for tomorrow's AI budget." }, assignment: { ...panel().assignment!, chip: { kind: 'held', sentence: 'Held' } } })],
       ['GET /contacts/:id/ai-isa', panel({ state: 'ended', handoff: { id: ISA_IDS.handoff, reason: 'opted_out', slaClass: 'high', slaDueAt: new Date().toISOString(), slaMetAt: null, overdue: false, confirmationStatus: 'none', confirmationNotSent: null, closedReason: null } })],
       ['GET /contacts/:id/ai-isa', panel({ state: 'none', canStart: true })],
       ['GET /ai-isa/assignments', { rows: [row(), row({ chip: { kind: 'paused', sentence: 'Paused: user (nobody is following up)' } })], holdSentence: 'AI assistant sending is off on this deployment.' }],

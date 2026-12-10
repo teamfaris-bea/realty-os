@@ -71,9 +71,10 @@ export { feedStale, type DisplayListing } from '@realty/core/listings';
 // the barrel would give mailSync a value import path to assistant/** (R-GMAIL-14; batch 13 integration).
 export { DISPATCH_DENY_SENTENCES } from '../comms/gateInput.js';
 export type { CommsDeps, DecisionView } from '../comms/types.js';
-export { createHumanEmailInTx, previewHumanMessage } from '../comms/compose.js';
 export { depsFromPlatform } from '../comms/runtime.js';
-export { dispatchOutbound } from '../comms/dispatch.js';
+// The functions that queue and dispatch a share's email are in cma/sendDeps.ts, for share.ts alone: comms/dispatch.ts
+// imports this module's held-share check (retap.ts), which reaches this file, so this file must not lead back to
+// dispatch (b19 second review, F4).
 
 /** V1-A's tier read names → V1-B's tier names (the same areas: V1-A reads geo cells, V1-B measures the real distance). */
 export const ENGINE_TIER: Readonly<Record<SoldTier, CmaTier | 'rate_pool'>> = Object.freeze({

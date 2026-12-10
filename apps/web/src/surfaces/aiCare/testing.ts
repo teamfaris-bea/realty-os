@@ -94,6 +94,7 @@ export function panel(over: Partial<PanelResponse> & { state?: 'live' | 'paused'
     consent: state === 'none' ? [] : [{ channel: 'sms', sentence: 'Texts: OK for replies within 24 h of their text.' }],
     zones: { zones: state === 'none' ? [] : ['America/Chicago'], source: 'explicit', sentence: 'Their time zone was set on the person.' },
     nextAllowedSendAt: null,
+    budgetHold: null,
     capsSentence: state === 'none' ? '' : '2 of 6 today',
     lastDecision: null,
     factsSent: [],

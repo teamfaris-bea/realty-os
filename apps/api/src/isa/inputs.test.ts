@@ -25,6 +25,8 @@ async function emailLead() {
   const l = await isaLead(h, w.agents[0]!);
   expect((await startCare(w.agents[0]!, l.id)).status).toBe(200);
   await runIsa(h, w.tenantId);
+  // the conversation row: the start writes no message for a person without the initiated-message consent (turn.unsendable.test.ts)
+  await h.su.query(`INSERT INTO conversations (tenant_id, id, contact_id) VALUES ($1, gen_random_uuid(), $2) ON CONFLICT (tenant_id, contact_id) DO NOTHING`, [w.tenantId, l.id]);
   return { ...l, replyTo: await replyAddressOf(h, w.tenantId, l.id) };
 }
 
