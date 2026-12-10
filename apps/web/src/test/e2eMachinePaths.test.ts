@@ -37,7 +37,7 @@ describe('e2e specs do not depend on one machine (F6)', () => {
     // the directory is made, and a screenshot is written, only behind that variable
     expect(day).toMatch(/if \(SHOTS\) mkdirSync\(SHOTS, \{ recursive: true \}\);/);
     expect([...day.matchAll(/mkdirSync\(/g)]).toHaveLength(1);
-    expect(day).toMatch(/async function shot\(page: Page, name: string\) \{\n  if \(!SHOTS\) return;\n/);
+    expect(day).toContain('async function shot(page: Page, name: string) {\n  if (!SHOTS) return;\n');
     expect([...day.matchAll(/\.screenshot\(/g)]).toHaveLength(1);
   });
 
