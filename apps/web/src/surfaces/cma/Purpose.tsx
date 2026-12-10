@@ -121,7 +121,7 @@ export function Purpose({ view, busy, error, onSave }: { view: CmaView; busy: bo
           </Button>
         </form>
       ) : (
-        <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-[15px]">
+        <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-[15px] [overflow-wrap:anywhere]">
           <dt className="text-ink-muted">{W.inspectionLabel}</dt>
           <dd className="text-ink">
             {INSPECTION_WORDS[view.inspection]}

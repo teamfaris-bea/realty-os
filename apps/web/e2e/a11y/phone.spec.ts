@@ -44,8 +44,24 @@ test.describe('phone', () => {
       await page.setViewportSize({ width: 390, height: 844 });
       await page.evaluate(() => ((document.documentElement.style as CSSStyleDeclaration & { zoom: string }).zoom = '2'));
       await page.waitForTimeout(100);
-      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-      if (overflow > 0) found.push(`200% ${p.path}: scrolls sideways by ${overflow}px`);
+      // when the page does scroll sideways, name what sticks out: the innermost elements whose right edge is past
+      // the viewport (a 1 px overflow depends on the machine's fonts, so the message has to say where to look)
+      const overflow = await page.evaluate(() => {
+        const doc = document.documentElement;
+        const by = doc.scrollWidth - doc.clientWidth;
+        if (by <= 0) return null;
+        const edge = doc.getBoundingClientRect().left + doc.getBoundingClientRect().width;
+        const past = (el: Element) => el.getBoundingClientRect().right > edge + 0.25;
+        const culprits = [...document.querySelectorAll('body *')]
+          .filter((el) => past(el) && ![...el.children].some(past))
+          .slice(0, 3)
+          .map((el) => {
+            const r = el.getBoundingClientRect();
+            return `<${el.tagName.toLowerCase()} class="${(el.getAttribute('class') ?? '').slice(0, 90)}"> "${(el.textContent ?? '').trim().slice(0, 40)}" right ${r.right.toFixed(1)} of ${edge.toFixed(1)}`;
+          });
+        return { by, culprits };
+      });
+      if (overflow) found.push(`200% ${p.path}: scrolls sideways by ${overflow.by}px (${overflow.culprits.join('; ') || 'no element past the edge'})`);
       found.push(...(await clippedText(page)).map((x) => `200% ${p.path}: ${x}`));
       (p.foreignLane ? foreign : own).push(...found);
     }
