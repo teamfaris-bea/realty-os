@@ -1,0 +1,163 @@
+# Checks for every pull request and every push to main.
+#
+# Everything here runs against fakes: the default adapters, a throwaway PostgreSQL 16 service container and dev keys
+# that `pnpm db:setup` generates for the run. The workflow reads no repository secret and reaches no outside service.
+#
+# The jobs mirror the local commands in README.md ("Other commands"). The API and browser suites are split into shards
+# so one runner never carries the whole suite; a shard that fails names its own number in the job title.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CI: 'true'
+
+jobs:
+  static:
+    name: Typecheck, lint, rule coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm -r typecheck
+      - run: pnpm lint
+      - run: node scripts/rule-coverage.mjs
+      - run: node scripts/rule-coverage.mjs --phase=parity
+
+  unit:
+    name: Unit tests (core, lint rules, web)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @realty/core test
+      - run: pnpm --filter @realty/eslint-plugin test
+      # The web suite runs in two timezones: dates must render the same for a runner in UTC and an agent in New York.
+      - name: Web tests (UTC)
+        run: pnpm --filter @realty/web test
+        env:
+          TZ: UTC
+      - name: Web tests (America/New_York)
+        run: pnpm --filter @realty/web test
+        env:
+          TZ: America/New_York
+
+  db:
+    name: Database tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: app_owner
+          POSTGRES_PASSWORD: dev
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U app_owner"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm db:setup
+      - run: pnpm --filter @realty/db test
+
+  api:
+    name: API tests (shard ${{ matrix.shard }} of 6)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: app_owner
+          POSTGRES_PASSWORD: dev
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U app_owner"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm db:setup
+      - run: pnpm --filter @realty/api exec vitest run --shard=${{ matrix.shard }}/6
+
+  e2e:
+    name: Browser tests (shard ${{ matrix.shard }} of 8)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: app_owner
+          POSTGRES_PASSWORD: dev
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U app_owner"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # apps/web pins the playwright version; this installs the Chromium build that belongs to it.
+      - run: pnpm --filter @realty/web exec playwright install --with-deps chromium
+      - run: pnpm db:setup
+      # Phone and desktop projects both run (e2e/playwright.config.ts).
+      - run: pnpm --filter @realty/web exec playwright test -c e2e/playwright.config.ts --trace off --shard=${{ matrix.shard }}/8

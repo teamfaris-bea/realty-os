@@ -7,8 +7,18 @@ assistant's drafts (each one shows its evidence), log outcomes and find contacts
 queue of exceptions to handle, and admins get members, routing, numbers, the compliance policy and
 staged imports from Follow Up Boss or CSV.
 
-This repository holds **Phase 1**. What Phase 1 includes is fixed by [`docs/BUILD_PLAN.md`](docs/BUILD_PLAN.md);
-[`docs/VISION.md`](docs/VISION.md) describes where the product goes later.
+## Status
+
+**Not in live operation.** Every outside service (telephony, email, the AI model, MLS, push) runs through a
+fake adapter by default, and the live gates in [`.env.example`](.env.example) (`AI_ISA_LIVE_SENDS`,
+`MLS_LIVE_CALLS`) are off. No real lead is enrolled and nothing here sends a message to a real person.
+Going live needs the counsel reviews and owner decisions listed under [Known gaps](#known-gaps).
+
+The repository started as **Phase 1**, whose scope is fixed by [`docs/BUILD_PLAN.md`](docs/BUILD_PLAN.md), and
+has grown past it under [`docs/PHASE2_3_PLAN.md`](docs/PHASE2_3_PLAN.md) and
+[`docs/PARITY_PLAN.md`](docs/PARITY_PLAN.md). [`docs/VISION.md`](docs/VISION.md) describes where the product
+goes. On `main` today there are 109 database migrations, 37 web surfaces (`apps/web/src/surfaces`) and 70
+browser specs, each run on a phone and a desktop viewport.
 
 ## Architecture in one paragraph
 
@@ -141,7 +151,7 @@ the default in dev and in tests.
 | Transcription, MLS/IDX, AVM, DNC scrub, carrier lookup | **Fake** only. AVM always answers "not available" (Phase 2). |
 | Follow Up Boss import | **Fake** connector by default (`FUB_PROVIDER=fake`). The HTTP connector is tested only against a recorded stand-in, not a live FUB account. Field names need checking against a real export. |
 
-## Phase 1 scope
+## Phase 1 scope (the baseline)
 
 The 17 BUILD_PLAN modules:
 - core: foundation, compliance, ownership, assistant, priority and import;
@@ -149,8 +159,28 @@ The 17 BUILD_PLAN modules:
 - api: platform (auth, MFA, sessions, RBAC, audit, crypto), jobs-worker, admin, leads, comms, assistant, workspace (feed, tasks, appointments, deals, listings, search, notifications), accountability (exception queue, scoreboard) and imports;
 - web: the shell plus the agent, Team Lead and admin surfaces.
 
-Out of scope, per ARCHITECTURE §18: seller updates, AVM home-value steps, multi-turn autonomous
-qualification, native apps and anything else VISION.md lists for later phases.
+Phase 1 left out seller updates, AVM home-value steps, multi-turn autonomous qualification and native
+apps (ARCHITECTURE §18). Later phases have since added API modules beyond the Phase 1 list, each behind
+its own fake adapter and gate. Among them, by directory under `apps/api/src`: `sellerUpdates`,
+`homeowner`, `cma`, `isa` and `isaWeb`, `copilot`, `nurture`, `leadEmail` and `leadForms`, `portal`,
+`transactions`, `documents`, `marketing`, `coaching`, `voice`, `mls` and `stageAutomation`. Native apps are
+still out of scope. The "What is real and what is faked" table above and the gaps below were written
+for Phase 1; where a later module changed an entry, that module's section in
+[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) is the current word.
+
+## How work lands
+
+- Work happens on a branch and is opened as a draft pull request. `main` is never force-pushed and
+  pushed branches are never rebased: merge `main` into them instead.
+- Every change starts with a failing test. A reviewer who did not write the change reads the diff
+  before it lands; nobody lands their own work.
+- [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on every pull request and on every push to
+  `main`: typecheck, lint with the architecture rules, rule coverage, the unit suites (the web suite in
+  two timezones), the database suite, the API suite in six shards and the browser suite in eight. It
+  uses a throwaway PostgreSQL container and the fake adapters, and reads no secret.
+- The repository is public. No account ids, email addresses, phone numbers or real names of people or
+  partners go into code, tests, fixtures, commit messages or pull requests. Fixtures use invented people
+  and reserved example numbers and domains.
 
 ## Known gaps
 
