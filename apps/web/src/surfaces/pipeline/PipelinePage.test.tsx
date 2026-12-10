@@ -205,6 +205,30 @@ describe('Pipeline', () => {
     expect(fake.callsTo(STAGE_POST)).toHaveLength(0);
   });
 
+  it('R-DAY-2 E1248: a drag that ended, or a drop already handled, is forgotten: a later drop that is not of a card opens nothing', async () => {
+    desktop();
+    const fake = mount();
+    const card = (await screen.findByRole('link', { name: 'Jane Doe' })).closest('article')!;
+    const target = await screen.findByRole('region', { name: /Connected, 0/ });
+    // the card is let go outside every column: the drag ends with no drop
+    fireEvent.dragStart(card);
+    fireEvent.dragEnd(card);
+    // something else is dropped on a column later (a file, a piece of text): it is not Jane's card
+    fireEvent.dragOver(target);
+    fireEvent.drop(target);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    // a drop that was handled is forgotten too: after Cancel, a second drop with no card dragged opens nothing
+    fireEvent.dragStart(card);
+    fireEvent.drop(target);
+    fireEvent.dragEnd(card);
+    const dialog = await screen.findByRole('dialog', { name: 'Move Jane Doe' });
+    await userEvent.setup().click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    fireEvent.drop(await screen.findByRole('region', { name: /Active client, 0/ }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(fake.callsTo(STAGE_POST)).toHaveLength(0);
+  });
+
   it('R-DAY-2 E1249: a stage the preview refuses cannot be confirmed, and a preview that cannot be read offers Try again, not the change', async () => {
     const fake = mount([], {
       previews: {

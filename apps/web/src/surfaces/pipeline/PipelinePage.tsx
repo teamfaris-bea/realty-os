@@ -81,7 +81,11 @@ function Pipeline() {
   const [moving, setMoving] = useState<Moving | null>(null);
   const drag = useRef<PersonView | null>(null);
 
-  /** R-DAY-2: a drop changes nothing. It opens Move for that person with the dropped-on stage chosen. */
+  /**
+   * R-DAY-2: a drop changes nothing. It opens Move for that person with the dropped-on stage chosen. The dragged
+   * person is forgotten once the drop is handled, and when the drag ends without one (onDragPerson(null)), so a later
+   * drop of something else (a file, a piece of text) never opens Move for the last card that was dragged.
+   */
   const dropOn = (stage: string) => {
     const person = drag.current;
     drag.current = null;
@@ -221,7 +225,8 @@ function Column({
   label: string;
   count: StageCount | undefined;
   definition: ReturnType<typeof stageDefinition>;
-  onDragPerson: (p: PersonView) => void;
+  /** The card whose drag began, or null when a drag ended. */
+  onDragPerson: (p: PersonView | null) => void;
   onDrop: () => void;
   onOpenMove: (p: PersonView) => void;
 }) {
@@ -303,7 +308,7 @@ function StagePeople({
   /** Phone: the page scrolls, so the list stays in normal flow and clears the tab bar. */
   pageScroll?: boolean;
   empty?: ReactNode;
-  onDragPerson?: (p: PersonView) => void;
+  onDragPerson?: (p: PersonView | null) => void;
   onOpenMove: (p: PersonView) => void;
 }) {
   const q = usePeople({ kind: 'definition', definition, label });
@@ -333,7 +338,7 @@ function StagePeople({
       <ul aria-label={`People in ${label}`} className={pageScroll ? 'flex flex-col gap-2' : 'flex max-h-[70vh] flex-col gap-2 overflow-y-auto'} onScroll={onScroll}>
         {people.map((p) => (
           <li key={p.id}>
-            <PersonCard person={p} draggable={draggable} onDragStart={onDragPerson ? () => onDragPerson(p) : undefined} onMove={() => onOpenMove(p)} />
+            <PersonCard person={p} draggable={draggable} onDragStart={onDragPerson ? () => onDragPerson(p) : undefined} onDragEnd={onDragPerson ? () => onDragPerson(null) : undefined} onMove={() => onOpenMove(p)} />
           </li>
         ))}
       </ul>
@@ -341,12 +346,13 @@ function StagePeople({
   );
 }
 
-function PersonCard({ person, draggable = false, onDragStart, onMove }: { person: PersonView; draggable?: boolean; onDragStart?: () => void; onMove: () => void }) {
+function PersonCard({ person, draggable = false, onDragStart, onDragEnd, onMove }: { person: PersonView; draggable?: boolean; onDragStart?: () => void; onDragEnd?: () => void; onMove: () => void }) {
   const intent = intentLabel(person.intent);
   return (
     <article
       draggable={draggable}
       onDragStart={onDragStart}
+      onDragEnd={onDragEnd}
       className="flex flex-col gap-1 rounded-xl border border-line bg-surface px-3 py-2"
     >
       <div className="flex items-start gap-2">
