@@ -279,7 +279,7 @@ describe('R-TCUE-6 R-TCUE-7 R-TCUE-8 today’s list (GET /owner/timing-nudges)',
 });
 
 describe('R-LEM-13 the scan never reads a lead email’s system note', () => {
-  it('R-LEM-13 E1267 R-TCUE-8: a lead email’s note with timing words is not read, sent to the model or given a row; a member’s note beside it is read', async () => {
+  it('R-LEM-13 E1267: a lead email’s note with timing words is not read, sent to the model or given a row; a member’s note beside it is read', async () => {
     // its own team, so nothing above changes what this scan finds
     const t = await insightsWorld(h, { timezone: 'America/New_York' });
     const who = await person(t.agents[0]!, 'Wren');

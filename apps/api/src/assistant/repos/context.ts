@@ -150,8 +150,11 @@ export async function contactBundle(tx: Tx, c: ContactCore, o: { calls?: readonl
     SELECT id, contact_id, direction, channel, occurred_at, body, initiator, NULL AS rx_action, NULL AS rx_reaction, NULL AS rx_emoji, NULL AS rx_target
       FROM messages WHERE tenant_id = app.tenant_id() AND contact_id = ${c.id} AND id = ANY (${missing}::uuid[]) AND action_category <> 'portal_login_link'`.execute(tx);
   const msgs = { rows: [...targets.rows, ...loaded.rows].sort((x, y) => x.occurred_at.getTime() - y.occurred_at.getTime() || (x.id < y.id ? -1 : x.id > y.id ? 1 : 0)) };
+  // R-LEM-13: the prompt presents these under "AGENT NOTES", each as an agent's note. A lead email's system note
+  // (source lead_email) is the lead's own words relayed by a system, so it is never loaded here; the lead's latest
+  // words reach the prompt as the inquiry they are (latestInquiry above)
   const notes = await sql<{ id: string; contact_id: string; created_at: Date; body: string }>`
-    SELECT id, contact_id, created_at, body FROM notes WHERE tenant_id = app.tenant_id() AND contact_id = ${c.id}
+    SELECT id, contact_id, created_at, body FROM notes WHERE tenant_id = app.tenant_id() AND contact_id = ${c.id} AND source <> 'lead_email'
      ORDER BY created_at DESC LIMIT 10`.execute(tx);
   const deals = await sql<{ id: string; stage: string; side: string; closed_at: Date | null; expected_close_date: string | null }>`
     SELECT DISTINCT d.id, d.stage, d.side, d.closed_at, d.expected_close_date::text AS expected_close_date FROM deals d

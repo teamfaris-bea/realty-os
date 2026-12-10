@@ -34,7 +34,7 @@ const leadEmailNote = (contactId: string) =>
   h.su.query(`INSERT INTO notes (tenant_id, id, contact_id, body, source) VALUES ($1, $2, $3, 'Lead email · Portal\nIs it still for sale?', 'lead_email')`, [w.tenantId, randomUUID(), contactId]);
 
 describe('R-LEM-13: a lead email’s system note and an import’s revert', () => {
-  it('R-LEM-13 E1266 R-IMPORT-10: the system note alone is not activity since the import; a member’s own note is', async () => {
+  it('R-LEM-13 E1266: the system note alone is not activity since the import; a member’s own note is', async () => {
     const p = await imported('Uma', 'uma.imported@example.test');
     expect(await p.touched()).toEqual([]);
     await leadEmailNote(p.id);
@@ -44,7 +44,7 @@ describe('R-LEM-13: a lead email’s system note and an import’s revert', () =
     expect(await p.touched()).toEqual([p.id]);
   });
 
-  it('R-LEM-13 E1266 R-IMPORT-10: the lead’s new inquiry since the import still keeps the person (live demand), with or without the note', async () => {
+  it('R-LEM-13 E1266: the lead’s new inquiry since the import still keeps the person (live demand), with or without the note', async () => {
     const p = await imported('Vik', 'vik.imported@example.test');
     const again = await intake(h, w, { fullName: 'Vik Imported', phones: [], emails: ['vik.imported@example.test'] });
     expect(again.contactId).toBe(p.id);
