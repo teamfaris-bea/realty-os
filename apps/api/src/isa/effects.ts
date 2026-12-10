@@ -10,7 +10,7 @@ import { sql } from 'kysely';
 import { audit } from '../audit.js';
 import { queueOutboundInTx } from '../comms/compose.js';
 import { adminUserIds, contactLabel, notifyUser, upsertFeedItem } from '../comms/repos/notify.js';
-import type { CommsDeps } from '../comms/types.js';
+import { SYSTEM_NOTICE, type CommsDeps } from '../comms/types.js';
 import { hideForDisplay } from '../portal/shared/redact.js';
 import {
   AI_ISA_PROMPT_VERSION, AI_ISA_RULES_VERSION, type AiIsaContent, aiIsaRecipientZones, aiIsaSendWindow, composeMessage, DEFAULT_AI_ISA_CONTENT, fillLine,
@@ -325,7 +325,7 @@ export async function pauseCardInTx(env: Pick<ApplyEnv, 'tx' | 'deps' | 'ctx' | 
 export async function budgetHoldNoticeInTx(tx: Tx, deps: Pick<IsaDeps, 'ids'>, a: AssignmentRow, reset: Date, now: Instant): Promise<void> {
   const label = (await contactLabel(tx, a.contactId)) ?? 'A lead';
   for (const userId of await owners(tx, a)) {
-    await notifyUser(tx, deps.ids, { userId, kind: 'system', priority: 'normal', title: `AI care is waiting: ${label}`.slice(0, 120), body: BUDGET_HOLD_OUTREACH,
+    await notifyUser(tx, deps.ids, { userId, kind: SYSTEM_NOTICE, priority: 'normal', title: `AI care is waiting: ${label}`.slice(0, 120), body: BUDGET_HOLD_OUTREACH,
       subjectType: 'contact', subjectId: a.contactId, dedupeKey: `ai_isa_budget_hold:${a.id}:${reset.getTime()}` }, now);
   }
 }
