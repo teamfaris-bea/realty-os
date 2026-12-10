@@ -403,8 +403,10 @@ function MoveDialog({
   const chosen = to !== null && to !== person.stage && !q.isPending && !locked.has(to) ? to : null;
   const preview = useStagePreview(person.id, chosen);
   const act = useStageChange(person.id, labelOf, { after: onChanged });
-  // the change is offered only for a stage whose preview is on the screen and does not refuse it
-  const ready = chosen !== null && preview.data !== undefined && preview.data.allowed;
+  // the change is offered only for a stage whose preview is on the screen and does not refuse it. An answer kept
+  // from an earlier read is not that preview: after a read that failed (the "couldn't check" line is showing) or
+  // while it is being read again, the change waits for the read that is on its way or for Try again
+  const ready = chosen !== null && preview.data !== undefined && preview.data.allowed && !preview.isError && !preview.isFetching;
   const confirm = async () => {
     if (chosen === null || !ready) return;
     const r = await act.change(chosen, { from: person.stage });

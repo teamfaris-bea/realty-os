@@ -215,6 +215,12 @@ describe('tasks', () => {
     const same = await call<T>(w.owner, 'PATCH', `/tasks/${agents}`, { assigneeUserId: b.userId });
     expect(same.status).toBe(200);
     expect(same.body.task).toMatchObject({ kind: 'promise', assigneeUserId: b.userId, title: 'Send the comps' });
+    // the same member's id in upper case is the same member (the body accepts either case): still not a change
+    const upper = await call<T>(w.owner, 'PATCH', `/tasks/${agents}`, { assigneeUserId: b.userId!.toUpperCase() });
+    expect(b.userId!.toUpperCase()).not.toBe(b.userId);
+    expect([upper.status, upper.code]).toEqual([200, null]);
+    expect(upper.body.task).toMatchObject({ kind: 'promise', assigneeUserId: b.userId, title: 'Send the comps' });
+    expect((await stored(agents)).assignee_user_id).toBe(b.userId);
     const renamed = await call<T>(b, 'PATCH', `/tasks/${agents}`, { title: 'Send the comps today' });
     expect(renamed.status).toBe(200);
     expect(renamed.body.task).toMatchObject({ kind: 'promise', assigneeUserId: b.userId, title: 'Send the comps today' });

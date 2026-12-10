@@ -8,7 +8,7 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { STAGES } from '@realty/core/parity/people';
-import { FakeFetch, renderApp, sessionFixture, tableWith } from '../../shell/testing/fakeApi.js';
+import { FakeFetch, type Reply, renderApp, sessionFixture, tableWith } from '../../shell/testing/fakeApi.js';
 import { IDS } from '../feed/lib/testing.js';
 import type { PersonView } from '../people/api.js';
 import { surface as pipelineSurface } from './index.js';
@@ -251,6 +251,66 @@ describe('Pipeline', () => {
     const asked = fake.callsTo(previewKey('connected')).length;
     await u.click(within(dialog).getByRole('button', { name: 'Try again' }));
     await waitFor(() => expect(fake.callsTo(previewKey('connected')).length).toBeGreaterThan(asked));
+    expect(fake.callsTo(STAGE_POST)).toHaveLength(0);
+  });
+
+  it('R-DAY-2 E1249: a preview that was read once and cannot be read again is not offered: the change waits for Try again to read it', async () => {
+    const fake = mount();
+    const u = userEvent.setup();
+    await u.click(await screen.findByRole('button', { name: 'Move Jane Doe' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Move Jane Doe' });
+    const connected = within(dialog).getByRole('radio', { name: /^Connected/ });
+    await waitFor(() => expect(connected).toBeEnabled());
+    await u.click(connected);
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Change to Connected' })).toBeEnabled());
+    // the stage is picked again later, and this time its preview cannot be read; the earlier answer is still in memory
+    fake.on(previewKey('connected'), { status: 500, body: { error: { code: 'INTERNAL_ERROR', requestId: 'r' } } });
+    await u.click(within(dialog).getByRole('radio', { name: /Active client/ }));
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Change to Active client' })).toBeEnabled());
+    const asked = fake.callsTo(previewKey('connected')).length;
+    await u.click(connected);
+    expect(await within(dialog).findByText(BOARD_PREVIEW_FAILED)).toBeInTheDocument();
+    expect(fake.callsTo(previewKey('connected')).length).toBeGreaterThan(asked);
+    expect(within(dialog).getByRole('button', { name: 'Change to Connected' })).toBeDisabled();
+    await u.click(within(dialog).getByRole('button', { name: 'Change to Connected' }));
+    expect(fake.callsTo(STAGE_POST)).toHaveLength(0);
+    // Try again reads it: the preview is on the screen again and the change is offered
+    fake.on(previewKey('connected'), { status: 200, body: STARTS });
+    await u.click(within(dialog).getByRole('button', { name: 'Try again' }));
+    expect(await within(dialog).findByText('Will start: Buyer plan. No message is due from it yet.')).toBeInTheDocument();
+    expect(within(dialog).queryByText(BOARD_PREVIEW_FAILED)).toBeNull();
+    const confirm = within(dialog).getByRole('button', { name: 'Change to Connected' });
+    await waitFor(() => expect(confirm).toBeEnabled());
+    expect(fake.callsTo(STAGE_POST)).toHaveLength(0);
+    await u.click(confirm);
+    await waitFor(() => expect(fake.callsTo(STAGE_POST)).toHaveLength(1));
+    expect(fake.callsTo(STAGE_POST)[0]!.body).toEqual({ stage: 'connected' });
+  });
+
+  it('R-DAY-2 E1249: while a preview that was read once is being read again, the change is not offered on the earlier answer', async () => {
+    const fake = mount();
+    const u = userEvent.setup();
+    await u.click(await screen.findByRole('button', { name: 'Move Jane Doe' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Move Jane Doe' });
+    const connected = within(dialog).getByRole('radio', { name: /^Connected/ });
+    await waitFor(() => expect(connected).toBeEnabled());
+    await u.click(connected);
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Change to Connected' })).toBeEnabled());
+    // the next read of this preview is held open until the test lets it answer
+    let answer: (r: Reply) => void = () => {};
+    const held = new Promise<Reply>((resolve) => {
+      answer = resolve;
+    });
+    fake.on(previewKey('connected'), () => held);
+    await u.click(within(dialog).getByRole('radio', { name: /Active client/ }));
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Change to Active client' })).toBeEnabled());
+    const asked = fake.callsTo(previewKey('connected')).length;
+    await u.click(connected);
+    await waitFor(() => expect(fake.callsTo(previewKey('connected')).length).toBeGreaterThan(asked));
+    expect(within(dialog).getByRole('button', { name: 'Change to Connected' })).toBeDisabled();
+    answer({ status: 200, body: STARTS });
+    expect(await within(dialog).findByText('Will start: Buyer plan. No message is due from it yet.')).toBeInTheDocument();
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Change to Connected' })).toBeEnabled());
     expect(fake.callsTo(STAGE_POST)).toHaveLength(0);
   });
 
