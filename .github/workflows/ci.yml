@@ -5,6 +5,9 @@
 #
 # The jobs mirror the local commands in README.md ("Other commands"). The API and browser suites are split into shards
 # so one runner never carries the whole suite; a shard that fails names its own number in the job title.
+#
+# The runner image is pinned (ubuntu-24.04, not ubuntu-latest): the pinned Playwright version installs the system
+# packages its Chromium needs by distribution release, and it does not know a release newer than itself.
 name: CI
 
 on:
@@ -25,7 +28,7 @@ env:
 jobs:
   static:
     name: Typecheck, lint, rule coverage
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -42,7 +45,7 @@ jobs:
 
   unit:
     name: Unit tests (core, lint rules, web)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -66,7 +69,7 @@ jobs:
 
   db:
     name: Database tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     services:
       postgres:
@@ -95,7 +98,7 @@ jobs:
 
   api:
     name: API tests (shard ${{ matrix.shard }} of 6)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -128,7 +131,7 @@ jobs:
 
   e2e:
     name: Browser tests (shard ${{ matrix.shard }} of 8)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
       fail-fast: false
