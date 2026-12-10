@@ -1,4 +1,6 @@
 // A historical pond occurrence must not return when a contact becomes visible again in another pond.
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import type { UserActor } from '@realty/core/foundation';
 import { withTenantTx } from '@realty/db';
 import { sql } from 'kysely';
@@ -15,7 +17,7 @@ const actorOf = (c: TestClient) => ({ kind: 'user', userId: c.userId!, tenantId:
 const visible = (c: TestClient, id: string) => withTenantTx(actorOf(c), async (tx) =>
   (await sql`SELECT id FROM contacts WHERE id = ${id}`.execute(tx)).rows.length > 0, { db: h.database });
 
-it.each(['open', 'snoozed'] as const)('R-OWN-16 R-PERM-6 R-TEN-5: a historical %s pond card closes when visibility returns through a different, unclaimable pond', async (state) => {
+it.each(['open', 'snoozed'] as const)('E910 R-OWN-16 R-PERM-6 R-TEN-5: a historical %s pond card closes when visibility returns through a different, unclaimable pond', async (state) => {
   const w = await workspaceWorld(h, { agents: 2, teamLead: true, others: ['agent'] });
   const viewer = w.teamLead!;
   const outside = w.others[0]!;
@@ -89,4 +91,14 @@ it('R-OWN-16: idle incremental revalidation costs one query independent of card 
     expect(measured.queries).toHaveLength(5);
     expect(measured.queries.filter((q) => q.includes('WITH stored AS MATERIALIZED'))).toHaveLength(1);
   }
+});
+
+it('E910: the revalidation is written down: ARCHITECTURE describes it with the feed, and DATA_MODEL has the edge case with its rules', () => {
+  const doc = (name: string) => readFileSync(fileURLToPath(new URL(`../../../../docs/${name}`, import.meta.url)), 'utf8');
+  const paragraph = doc('ARCHITECTURE.md').split('\n').find((line) => line.includes('Stored pond cards are revalidated'));
+  expect(paragraph, 'ARCHITECTURE: the paragraph on revalidating stored pond cards').toBeDefined();
+  for (const named of ['materializeFeed', 'app.my_pond_leads', 'E910', 'pond.visibility.test.ts']) expect(paragraph).toContain(named);
+  const row = doc('DATA_MODEL.md').split('\n').find((line) => line.startsWith('| E910 |'));
+  expect(row, 'DATA_MODEL: the E910 row').toBeDefined();
+  for (const rule of ['R-OWN-16', 'R-PERM-6', 'R-TEN-5']) expect(row!.split('|').at(-2)).toContain(rule);
 });
