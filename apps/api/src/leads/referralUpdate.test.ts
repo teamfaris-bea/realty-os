@@ -143,7 +143,7 @@ describe('R-LSRC-11 the day-five referral update reminder', () => {
     // what was checked (a member's note, message or call since the arrival) and the whole days since the arrival;
     // no claim about what any referral source expects
     expect(tasks[0]!.notes).toBe(
-      'No note, message or call by a member of your team was logged in the 5 days after this referral arrived. Automatic replies and messages that failed to send are not counted. If this source has its own rule for updates, check it. Logging here does not notify anyone outside your team. This reminder sent nothing to the client.',
+      'No note, message or call by a member of your team is dated in the 5 days after this referral arrived. Automatic replies and messages that failed to send are not counted. If this source has its own rule for updates, check it. Logging here does not notify anyone outside your team. This reminder sent nothing to the client.',
     );
     expect([REFERRAL_TASK_TITLE, referralTaskNotes(5)]).toEqual([tasks[0]!.title, tasks[0]!.notes]);
     // never due at once: an all-day task of a later day (which day, and what the team queue says, is the next test)
@@ -293,7 +293,7 @@ describe('R-LSRC-11 the day-five referral update reminder', () => {
     expect((await tasksOf(again.contactId)).map((t) => t.id)).toEqual([referralUpdateTaskId(second.inquiryId)]);
   });
 
-  it('R-LSRC-11 E1271: the words say what was checked and the real time since the referral arrived: 12 days for a referral the job first sees on day 12, not 5; an appointment booked on day 2 is not a note, message or call, so the task is opened and its words are true; no sentence says what a referral source expects', async () => {
+  it('R-LSRC-11 E1271: the words say what was checked and the real time since the referral arrived: 12 days for a referral the job first sees on day 12, not 5; an appointment booked on day 2 is not a note, message or call, so the task is opened and its words are true; a call entered after the arrival but dated before it does not stop the task, and the words (none "is dated" in those days) are true of it; no sentence says what a referral source expects', async () => {
     // (a) the job first sees this referral 12 days after it arrived (the first run after a release, an owner given late)
     const late = await referralLead({ fullName: 'Jo Carrick' });
     await arrivedAgo(late.inquiryId, '12 days 3 hours');
@@ -311,21 +311,39 @@ describe('R-LSRC-11 the day-five referral update reminder', () => {
       [booked.contactId],
     )).rows).toEqual([{ notes: 0, messages: 0, calls: 0 }]);
 
+    // (c) after the referral arrived, the agent enters a call that happened eight days ago, before it. The job counts
+    // a logged activity by the time it is dated, so the task is opened: the words must not say nothing "was logged"
+    const backdated = await referralLead({ fullName: 'Lia Soren' });
+    await arrivedAgo(backdated.inquiryId, '6 days 23 hours');
+    expect((await call(backdated.owner, 'POST', `/contacts/${backdated.contactId}/activities`, { kind: 'call', direction: 'outbound', at: new Date(Date.now() - 8 * DAY_MS).toISOString(), outcome: 'connected' })).status).toBe(201);
+    // entered after the arrival, dated before it
+    expect((await h.su.query(
+      `SELECT n.source, n.created_at >= i.received_at AS entered_after, n.activity_at < i.received_at AS dated_before
+         FROM notes n JOIN lead_inquiries i ON i.id = $2 WHERE n.contact_id = $1 AND n.author_user_id IS NOT NULL`,
+      [backdated.contactId, backdated.inquiryId],
+    )).rows).toEqual([{ source: 'logged_activity', entered_after: true, dated_before: true }]);
+
     await remind();
+    expect((await tasksOf(backdated.contactId)).map((t) => [t.id, t.title, t.notes])).toEqual([[
+      referralUpdateTaskId(backdated.inquiryId),
+      'Update this referral',
+      'No note, message or call by a member of your team is dated in the 6 days after this referral arrived. Automatic replies and messages that failed to send are not counted. If this source has its own rule for updates, check it. Logging here does not notify anyone outside your team. This reminder sent nothing to the client.',
+    ]]);
     expect((await tasksOf(late.contactId)).map((t) => [t.id, t.title, t.notes])).toEqual([[
       referralUpdateTaskId(late.inquiryId),
       'Update this referral',
-      'No note, message or call by a member of your team was logged in the 12 days after this referral arrived. Automatic replies and messages that failed to send are not counted. If this source has its own rule for updates, check it. Logging here does not notify anyone outside your team. This reminder sent nothing to the client.',
+      'No note, message or call by a member of your team is dated in the 12 days after this referral arrived. Automatic replies and messages that failed to send are not counted. If this source has its own rule for updates, check it. Logging here does not notify anyone outside your team. This reminder sent nothing to the client.',
     ]]);
     expect((await tasksOf(booked.contactId)).map((t) => [t.id, t.title, t.notes])).toEqual([[
       referralUpdateTaskId(booked.inquiryId),
       'Update this referral',
-      'No note, message or call by a member of your team was logged in the 6 days after this referral arrived. Automatic replies and messages that failed to send are not counted. If this source has its own rule for updates, check it. Logging here does not notify anyone outside your team. This reminder sent nothing to the client.',
+      'No note, message or call by a member of your team is dated in the 6 days after this referral arrived. Automatic replies and messages that failed to send are not counted. If this source has its own rule for updates, check it. Logging here does not notify anyone outside your team. This reminder sent nothing to the client.',
     ]]);
     // the words of every day count: whole days, never a claim about what a referral source or a program expects or does
     for (const days of [1, 5, 19]) {
       const words = referralTaskNotes(days);
-      expect(words).toContain(days === 1 ? 'in the 1 day after this referral arrived' : `in the ${days} days after this referral arrived`);
+      expect(words).toContain(days === 1 ? 'is dated in the 1 day after this referral arrived' : `is dated in the ${days} days after this referral arrived`);
+      expect(words).not.toContain('was logged');
       expect(words).not.toMatch(/program|expect|regular updates|in 5 days/i);
     }
   });

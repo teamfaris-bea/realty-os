@@ -40,12 +40,14 @@ export const REFERRAL_LOOK_BACK_DAYS = 14;
 export const REFERRAL_TASK_TITLE = 'Update this referral';
 /**
  * The task's words: exactly what was checked (repos/referralUpdate.ts: a member's note, a person's message that
- * did not fail, a call) over the whole days from the inquiry's arrival to the run, in the past tense so they stay
- * true while the task is open. No sentence says what a referral source expects, or that it has a rule at all.
+ * did not fail, a call) over the whole days from the inquiry's arrival to the run. "Is dated", not "was logged":
+ * a logged note or call counts at the time it says it happened, so one entered after the arrival but dated before
+ * it does not stop the task, and the words are still true of it. No sentence says what a referral source expects,
+ * or that it has a rule at all.
  */
 export function referralTaskNotes(daysSinceArrival: number): string {
   const days = daysSinceArrival === 1 ? '1 day' : `${daysSinceArrival} days`;
-  return `No note, message or call by a member of your team was logged in the ${days} after this referral arrived. Automatic replies and messages that failed to send are not counted. If this source has its own rule for updates, check it. Logging here does not notify anyone outside your team. This reminder sent nothing to the client.`;
+  return `No note, message or call by a member of your team is dated in the ${days} after this referral arrived. Automatic replies and messages that failed to send are not counted. If this source has its own rule for updates, check it. Logging here does not notify anyone outside your team. This reminder sent nothing to the client.`;
 }
 const PAGE = 200;
 /** At most this many tasks a run; the next hour continues (the rows a run did not reach are still due). */
