@@ -44,7 +44,7 @@ describe('e2e specs do not depend on one machine (F6)', () => {
   it('a day-screens test title promises only what the test asserts: no "another team" without another team in the world', () => {
     const day = sources.find((s) => s.file === 'day-screens/day.spec.ts')!.text;
     const titles = [...day.matchAll(/^test\('([^']+)'/gm)].map((m) => m[1]!);
-    expect(titles).toHaveLength(4);
+    expect(titles).toHaveLength(5);
     expect(titles.filter((t) => /another team/i.test(t))).toEqual([]);
   });
 });
