@@ -5,9 +5,11 @@
 // real first-response job. The superuser pool only reads state back, moves clocks (an inquiry that arrived five
 // days ago) and writes the two rows with no short application path here (a provider failure, an answered inbound
 // call). The job opens a task and nothing else: it never sends, drafts or notifies. Invented people and sources only.
-import type { Instant } from '@realty/core/foundation';
+import { DAY_MS, type Instant, addLocalDays, instant, localDate, localDateOf, localTime, resolveLocal, startOfLocalDay, zone } from '@realty/core/foundation';
+import { taskDeadline } from '@realty/core/priority';
 import { withTenantTx } from '@realty/db';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { type TeamQueueView, teamQueue } from '../accountability/teamQueue.js';
 import { freshReauth } from '../admin/testing.js';
 import { type AssistantWorld, approvedPlaybook, assistantWorld, call, grantConsent, randomPhone, runJobs } from '../assistant/testing.js';
 import { type ApiHarness, type TestClient, createApiHarness } from '../auth/testHarness.js';
@@ -16,7 +18,8 @@ import { contactsWith, enableInbox, labelledBody, leadAddress, outcomeOf, postLe
 import { systemActor } from '../worker/systemActor.js';
 import { feedOf } from '../workspace/testing.js';
 import { leadsHandlers } from './handlers.js';
-import { REFERRAL_TASK_NOTES, REFERRAL_TASK_TITLE, REFERRAL_UPDATE_JOB, referralUpdateTaskId, remindReferralUpdates } from './referralUpdate.js';
+import { REFERRAL_TASK_TITLE, REFERRAL_UPDATE_JOB, referralTaskDueAt, referralTaskNotes, referralUpdateTaskId, remindReferralUpdates } from './referralUpdate.js';
+import * as referralRepo from './repos/referralUpdate.js';
 import { command, contactState, leadsWorld, postIntake } from './testing.js';
 
 let h: ApiHarness;
@@ -37,10 +40,24 @@ interface TaskRow {
   created_by_kind: string;
   created_by_user_id: string | null;
   due_at: Date | null;
+  due_all_day: boolean;
+  due_tz: string | null;
 }
 /** The tasks the system opened for a person (nobody else opens a task in this file). */
 const tasksOf = async (contactId: string) =>
-  (await h.su.query<TaskRow>(`SELECT id, title, notes, status, kind, assignee_user_id, created_by_kind, created_by_user_id, due_at FROM tasks WHERE contact_id = $1 AND created_by_kind = 'system' ORDER BY created_at, id`, [contactId])).rows;
+  (await h.su.query<TaskRow>(`SELECT id, title, notes, status, kind, assignee_user_id, created_by_kind, created_by_user_id, due_at, due_all_day, due_tz FROM tasks WHERE contact_id = $1 AND created_by_kind = 'system' ORDER BY created_at, id`, [contactId])).rows;
+
+/** The team queue's overdue follow-ups about one person: [row key, why]. */
+const overdueOf = (q: TeamQueueView, contactId: string) =>
+  q.groups.find((g) => g.key === 'overdue_follow_up')!.rows.filter((r) => r.contact.id === contactId).map((r) => [r.key, r.why]);
+/** The team queue the Owner gets from the real route, now. */
+async function queueNow(): Promise<TeamQueueView> {
+  const r = await call<TeamQueueView>(w.owner, 'GET', '/team/queue');
+  if (r.status !== 200) throw new Error(`team queue: ${r.status} ${JSON.stringify(r.body)}`);
+  return r.body;
+}
+/** Clock fixture: the same read-only team queue, as the Owner, at another moment (nothing here can wait a day). */
+const queueAt = (now: Instant) => withTenantTx(w.owner.actor(), (tx) => teamQueue(tx, now), { db: h.database });
 
 /** The agent the lead was offered to accepts it: the person now has an owner. */
 async function accept(contactId: string, agents: TestClient[] = w.agents): Promise<TestClient> {
@@ -108,7 +125,7 @@ afterAll(async () => {
 });
 
 describe('R-LSRC-11 the day-five referral update reminder', () => {
-  it('R-LSRC-11 E1269: nothing on day four; on day five ONE open task for the owner, in these words; a second run adds nothing; nothing is sent, drafted or notified and the job writes no feed row (the feed cards the due task itself)', async () => {
+  it('R-LSRC-11 E1269: nothing on day four; on day five ONE open task for the owner, in these words; a second run adds nothing; nothing is sent, drafted or notified and the job writes no feed row (the feed cards the task itself when its due day comes)', async () => {
     const lead = await referralLead({ fullName: 'Rae Fenn' });
     await arrivedAgo(lead.inquiryId, '4 days 23 hours');
     await remind();
@@ -123,12 +140,15 @@ describe('R-LSRC-11 the day-five referral update reminder', () => {
     expect(tasks).toHaveLength(1);
     expect(tasks[0]).toMatchObject({ id: referralUpdateTaskId(lead.inquiryId), status: 'open', kind: 'follow_up', assignee_user_id: lead.owner.userId, created_by_kind: 'system', created_by_user_id: null });
     expect(tasks[0]!.title).toBe('Update this referral');
+    // what was checked (a member's note, message or call since the arrival) and the whole days since the arrival;
+    // no claim about what any referral source expects
     expect(tasks[0]!.notes).toBe(
-      'No update has been logged on this referral in 5 days. Many referral programs expect regular updates; check the program\'s own rule. Logging here does not notify the program. Nothing was sent to the client.',
+      'No note, message or call by a member of your team was logged in the 5 days after this referral arrived. Automatic replies and messages that failed to send are not counted. If this source has its own rule for updates, check it. Logging here does not notify anyone outside your team. This reminder sent nothing to the client.',
     );
-    expect([REFERRAL_TASK_TITLE, REFERRAL_TASK_NOTES]).toEqual([tasks[0]!.title, tasks[0]!.notes]);
-    // due at once (the day-five moment is now)
-    expect(Math.abs(tasks[0]!.due_at!.getTime() - t0)).toBeLessThan(60_000);
+    expect([REFERRAL_TASK_TITLE, referralTaskNotes(5)]).toEqual([tasks[0]!.title, tasks[0]!.notes]);
+    // never due at once: an all-day task of a later day (which day, and what the team queue says, is the next test)
+    expect(tasks[0]!.due_all_day).toBe(true);
+    expect(tasks[0]!.due_at!.getTime()).toBeGreaterThan(t0);
     // the job wrote the task and nothing else
     expect(await sideEffects(w.tenantId)).toEqual(before);
 
@@ -137,12 +157,69 @@ describe('R-LSRC-11 the day-five referral update reminder', () => {
     await remind();
     expect(await tasksOf(lead.contactId)).toHaveLength(1);
 
-    // the feed cards the due task once, with the task's own title: the job needs no card of its own
-    const cards = (await feedOf(lead.owner)).all.filter((c) => c.contact?.id === lead.contactId && c.subjectId === tasks[0]!.id);
-    expect(cards.map((c) => [c.itemType, c.task?.title])).toEqual([['task_due', 'Update this referral']]);
+    // the job needs no card of its own: the feed cards a task itself, a day before its deadline. Right after the run
+    // the deadline (the end of the next local day) is further off than that, so there is no card yet
+    const cards = async () => (await feedOf(lead.owner)).all.filter((c) => c.contact?.id === lead.contactId && c.subjectId === tasks[0]!.id);
+    expect(await cards()).toEqual([]);
+    // clock fixture: the due day has come (the same all-day task, a day nearer). One card, with the task's own title
+    await h.su.query(`UPDATE tasks SET due_at = due_at - interval '1 day' WHERE id = $1`, [tasks[0]!.id]);
+    expect((await cards()).map((c) => [c.itemType, c.task?.title])).toEqual([['task_due', 'Update this referral']]);
 
     // it is a registered periodic job of the team's worker, once an hour
     expect(leadsHandlers.find((x) => x.kind === REFERRAL_UPDATE_JOB.kind)).toMatchObject({ queue: 'default', every: { ms: 60 * 60_000 }, periodicPayload: {} });
+  });
+
+  it('R-LSRC-11 E1269: the task is an all-day task due on the team-local day after the run, so the team queue does not list it as past due right after the run or at any time on its due day; it does once that day has ended', async () => {
+    const lead = await referralLead({ fullName: 'Ida Marsh' });
+    await arrivedAgo(lead.inquiryId, DAY_5);
+    const t0 = instant(Date.now());
+    await remind();
+    const [task] = await tasksOf(lead.contactId);
+    expect(task).toMatchObject({ id: referralUpdateTaskId(lead.inquiryId), status: 'open', title: 'Update this referral' });
+
+    // a manager opening the team queue right after the run does not see the owner as late
+    expect(overdueOf(await queueNow(), lead.contactId)).toEqual([]);
+
+    // all-day, in the team's own zone, on the calendar day after the day of the run
+    const tzName = (await h.su.query<{ z: string }>('SELECT default_timezone AS z FROM tenant_settings WHERE tenant_id = $1', [w.tenantId])).rows[0]!.z;
+    const z = zone(tzName);
+    const dueDayStart = addLocalDays(startOfLocalDay(t0, z), 1, z);
+    const dueDayEnd = addLocalDays(dueDayStart, 1, z);
+    expect([task!.due_all_day, task!.due_tz]).toEqual([true, tzName]);
+    expect(localDateOf(instant(task!.due_at!.getTime()), z)).toBe(localDateOf(dueDayStart, z));
+    // the owner has at least one full day
+    expect(dueDayEnd - t0).toBeGreaterThanOrEqual(DAY_MS);
+
+    // not past due at the start of its due day, at the stored due instant, or in that day's last moment
+    for (const at of [dueDayStart, instant(task!.due_at!.getTime()), instant(dueDayEnd - 1)]) expect(overdueOf(await queueAt(at), lead.contactId)).toEqual([]);
+    // past due once that day has ended in the team's zone
+    const name = (await h.su.query<{ display_name: string }>('SELECT display_name FROM users WHERE id = $1', [lead.owner.userId])).rows[0]!.display_name;
+    expect(overdueOf(await queueAt(dueDayEnd), lead.contactId).map((r) => r[0])).toEqual([`task:${task!.id}`]);
+    expect(overdueOf(await queueAt(instant(dueDayEnd + 2 * 3600_000)), lead.contactId)).toEqual([[`task:${task!.id}`, `Follow-up “Update this referral” was due 2 h ago. Assigned to ${name}.`]]);
+  });
+
+  it('R-LSRC-11 E1269: the due day is the team-local calendar day after the run: at 23:30 on a Tuesday it is Wednesday, past due only once Wednesday has ended; the same just after midnight and across a clock change', () => {
+    // [team zone, local day and time of the run, the due day, the day whose start is the deadline]
+    const cases: [string, string, string, string, string][] = [
+      ['America/Chicago', '2026-03-03', '23:30', '2026-03-04', '2026-03-05'], // a Tuesday night
+      ['America/Chicago', '2026-03-04', '00:05', '2026-03-05', '2026-03-06'], // just after midnight
+      ['America/Chicago', '2026-03-07', '23:30', '2026-03-08', '2026-03-09'], // the due day has 23 hours
+      ['America/Chicago', '2026-10-31', '12:00', '2026-11-01', '2026-11-02'], // the due day has 25 hours
+      ['Pacific/Auckland', '2026-06-30', '08:00', '2026-07-01', '2026-07-02'], // a day ahead of UTC
+      ['UTC', '2026-12-31', '23:59', '2027-01-01', '2027-01-02'],
+    ];
+    for (const [tz, day, time, due, after] of cases) {
+      const z = zone(tz);
+      const now = resolveLocal(localDate(day), localTime(time), z, 'earlier');
+      const dueAt = referralTaskDueAt(now, z);
+      expect([tz, day, localDateOf(dueAt, z)]).toEqual([tz, day, due]);
+      // the deadline the feed and the team queue read for an all-day task: the end of that local day
+      const deadline = taskDeadline({ dueAt, dueAllDay: true, dueTz: z })!;
+      expect([tz, day, deadline]).toEqual([tz, day, resolveLocal(localDate(after), localTime('00:00'), z, 'earlier')]);
+      // not past due a minute after the run, nor in the last moment of the due day
+      expect(deadline).toBeGreaterThan(now + 60_000);
+      expect(localDateOf(instant(deadline - 1), z)).toBe(due);
+    }
   });
 
   it('R-LSRC-11 E1270: a human update since the referral arrived means no task: a person\'s note, a logged call, a person\'s text, a person\'s call, or the lead\'s own call that a person answered', async () => {
@@ -216,6 +293,43 @@ describe('R-LSRC-11 the day-five referral update reminder', () => {
     expect((await tasksOf(again.contactId)).map((t) => t.id)).toEqual([referralUpdateTaskId(second.inquiryId)]);
   });
 
+  it('R-LSRC-11 E1271: the words say what was checked and the real time since the referral arrived: 12 days for a referral the job first sees on day 12, not 5; an appointment booked on day 2 is not a note, message or call, so the task is opened and its words are true; no sentence says what a referral source expects', async () => {
+    // (a) the job first sees this referral 12 days after it arrived (the first run after a release, an owner given late)
+    const late = await referralLead({ fullName: 'Jo Carrick' });
+    await arrivedAgo(late.inquiryId, '12 days 3 hours');
+
+    // (b) the agent booked an appointment on day 2 and wrote nothing down
+    const booked = await referralLead({ fullName: 'Kit Marlowe' });
+    await arrivedAgo(booked.inquiryId, '6 days 23 hours');
+    const appt = await call<{ appointment: { id: string } }>(booked.owner, 'POST', '/appointments', { kind: 'consult', startsAt: new Date(Date.now() + 86_400_000).toISOString(), endsAt: new Date(Date.now() + 90_000_000).toISOString(), contactId: booked.contactId });
+    expect(appt.status).toBe(201);
+    await h.su.query(`UPDATE appointments SET created_at = created_at - interval '4 days 23 hours' WHERE id = $1`, [appt.body.appointment.id]); // clock fixture: booked on day 2
+    // booking wrote no note, message or call of a person, so the words below are true of this person
+    expect((await h.su.query(
+      `SELECT (SELECT count(*)::int FROM notes WHERE contact_id = $1 AND author_user_id IS NOT NULL) AS notes,
+              (SELECT count(*)::int FROM messages WHERE contact_id = $1 AND initiator = 'human') AS messages, (SELECT count(*)::int FROM calls WHERE contact_id = $1) AS calls`,
+      [booked.contactId],
+    )).rows).toEqual([{ notes: 0, messages: 0, calls: 0 }]);
+
+    await remind();
+    expect((await tasksOf(late.contactId)).map((t) => [t.id, t.title, t.notes])).toEqual([[
+      referralUpdateTaskId(late.inquiryId),
+      'Update this referral',
+      'No note, message or call by a member of your team was logged in the 12 days after this referral arrived. Automatic replies and messages that failed to send are not counted. If this source has its own rule for updates, check it. Logging here does not notify anyone outside your team. This reminder sent nothing to the client.',
+    ]]);
+    expect((await tasksOf(booked.contactId)).map((t) => [t.id, t.title, t.notes])).toEqual([[
+      referralUpdateTaskId(booked.inquiryId),
+      'Update this referral',
+      'No note, message or call by a member of your team was logged in the 6 days after this referral arrived. Automatic replies and messages that failed to send are not counted. If this source has its own rule for updates, check it. Logging here does not notify anyone outside your team. This reminder sent nothing to the client.',
+    ]]);
+    // the words of every day count: whole days, never a claim about what a referral source or a program expects or does
+    for (const days of [1, 5, 19]) {
+      const words = referralTaskNotes(days);
+      expect(words).toContain(days === 1 ? 'in the 1 day after this referral arrived' : `in the ${days} days after this referral arrived`);
+      expect(words).not.toMatch(/program|expect|regular updates|in 5 days/i);
+    }
+  });
+
   it('R-LSRC-11 E1272: one open task per person, not per inquiry: a second referral inquiry adds none while the first task is open (even renamed); once it is done the newer inquiry gets its own; one inquiry never gets a second task', async () => {
     const lead = await referralLead({ fullName: 'Cal Dorsey' });
     await arrivedAgo(lead.inquiryId, '9 days');
@@ -244,6 +358,47 @@ describe('R-LSRC-11 the day-five referral update reminder', () => {
     await remind();
     await remind();
     expect((await tasksOf(lead.contactId)).map((t) => t.status)).toEqual(['done', 'done']);
+  });
+
+  it('R-LSRC-11 E1273: the pages of a run never read a row twice: with a page size of 1, page 2 does not return page 1\'s row, although the arrival carries microseconds a JavaScript date cannot hold', async () => {
+    // a team of its own, so the pages hold exactly these three referrals
+    const team = await leadsWorld(h, { agents: 1 });
+    const src = await call<{ source: { id: string }; ingestToken: string }>(team.owner, 'POST', '/lead-sources', { name: 'Paged referrals', kind: 'referral' });
+    expect(src.status).toBe(201);
+    const ids: string[] = [];
+    for (const [i, fullName] of ['Lou Abbot', 'Mo Barlow', 'Ned Corby'].entries()) {
+      const a = await arrive(src.body.ingestToken, { fullName });
+      await accept(a.contactId, team.agents);
+      // clock fixture: arrived six days ago, a minute apart, each at a moment with microseconds (as every real arrival has)
+      await h.su.query(
+        `UPDATE lead_inquiries SET received_at = date_trunc('second', received_at) - interval '6 days' + $2::int * interval '1 minute' + interval '0.000457 seconds',
+                                   created_at = date_trunc('second', created_at) - interval '6 days' + $2::int * interval '1 minute' + interval '0.000457 seconds' WHERE id = $1`,
+        [a.inquiryId, i],
+      );
+      ids.push(a.contactId);
+    }
+    const pages = await withTenantTx(systemActor(team.tenantId, 'worker'), async (tx, now) => {
+      const [from, to] = [new Date(now - 19 * DAY_MS), new Date(now - 5 * DAY_MS)];
+      const whole = await referralRepo.dueReferrals(tx, from, to, null, 50);
+      const one: referralRepo.DueReferralRow[][] = [];
+      let after: Parameters<typeof referralRepo.dueReferrals>[3] = null;
+      for (let i = 0; i < 5; i++) {
+        const page = await referralRepo.dueReferrals(tx, from, to, after, 1);
+        one.push(page);
+        if (page.length === 0) break;
+        after = referralRepo.cursorAfter(page[0]!);
+      }
+      return { whole: whole.map((r) => r.contact_id), one: one.map((p) => p.map((r) => r.contact_id)) };
+    }, { db: h.database });
+    expect(pages.whole).toEqual(ids);
+    // page 2 is the second person, never page 1's row again; three pages of one, then an empty page
+    expect(pages.one[1]).toEqual([ids[1]]);
+    expect(pages.one).toEqual([[ids[0]], [ids[1]], [ids[2]], []]);
+
+    // the job itself, reading one row a page: each person is read once and gets one task
+    const run = await withTenantTx(systemActor(team.tenantId, 'worker'), (tx, now) => remindReferralUpdates(tx, now as Instant, 1), { db: h.database });
+    expect(run).toEqual({ read: 3, opened: 3 });
+    for (const id of ids) expect((await tasksOf(id)).map((t) => t.title)).toEqual(['Update this referral']);
   });
 
   it('R-LSRC-11 E1273: only a source the Owner marked "referral"; a fingerprint duplicate does not restart the five days; a person nobody owns waits for an owner; an inquiry older than the look-back gets nothing; another team is never touched', async () => {
