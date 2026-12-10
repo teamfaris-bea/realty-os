@@ -316,13 +316,16 @@ export async function pauseCardInTx(env: Pick<ApplyEnv, 'tx' | 'deps' | 'ctx' | 
 
 /**
  * E905 (R-ISA-20): a start or a follow-up held at a daily model-call budget. Nobody wrote, so there is no unanswered
- * reply to pin; the owner is told by the pause card's mechanism (a notification on the person), once per assignment
- * and budget day, that AI care waits for tomorrow's budget and that they can reach out themselves.
+ * reply to pin; the owner is told by a notification on the person (the recipients the pause card has), once per
+ * assignment and budget day, that AI care waits for tomorrow's budget and that they can reach out themselves.
+ * Care is not paused, so the kind is not `ai_isa_paused`: a lock screen and an alert text show the kind's allowlisted
+ * words (workspace/lockScreenWords.ts), and "An assistant conversation was paused" would be false. It is the neutral
+ * `system` kind ("New notification"); the stored title and body, read in the app, say what is waiting.
  */
 export async function budgetHoldNoticeInTx(tx: Tx, deps: Pick<IsaDeps, 'ids'>, a: AssignmentRow, reset: Date, now: Instant): Promise<void> {
   const label = (await contactLabel(tx, a.contactId)) ?? 'A lead';
   for (const userId of await owners(tx, a)) {
-    await notifyUser(tx, deps.ids, { userId, kind: 'ai_isa_paused', priority: 'normal', title: `AI care is waiting: ${label}`.slice(0, 120), body: BUDGET_HOLD_OUTREACH,
+    await notifyUser(tx, deps.ids, { userId, kind: 'system', priority: 'normal', title: `AI care is waiting: ${label}`.slice(0, 120), body: BUDGET_HOLD_OUTREACH,
       subjectType: 'contact', subjectId: a.contactId, dedupeKey: `ai_isa_budget_hold:${a.id}:${reset.getTime()}` }, now);
   }
 }

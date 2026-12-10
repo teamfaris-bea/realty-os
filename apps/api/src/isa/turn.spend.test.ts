@@ -143,5 +143,6 @@ it('R-ISA-4 R-ISA-20: reserving a replay never resurrects a terminal turn or era
   expect(await reserveForTurn(deps, w.tenantId, assignment, call)).toEqual({ kind: 'done', code: 'DISCARDED' });
   expect(await state()).toEqual([{ status: 'no_reply', decision: { code: 'REPLAY_SENTINEL' } }]);
   // a refused replay tells nobody anything: nothing was held
-  expect((await h.su.query(`SELECT 1 FROM notifications WHERE tenant_id = $1 AND kind = 'ai_isa_paused'`, [w.tenantId])).rows).toEqual([]);
+  // (the budget-wait notice is of kind `system` now, never `ai_isa_paused`; it is told by its dedupe key)
+  expect((await h.su.query(`SELECT 1 FROM notifications WHERE tenant_id = $1 AND (kind = 'ai_isa_paused' OR dedupe_key LIKE 'ai_isa_budget_hold:%')`, [w.tenantId])).rows).toEqual([]);
 });

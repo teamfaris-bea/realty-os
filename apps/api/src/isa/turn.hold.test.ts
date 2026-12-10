@@ -13,6 +13,7 @@ import { sweepInTx } from './handlers.js';
 import { aiMessages, assignmentOf, feedItems, handbacksOf, type IsaLead, isaLead, isaWorker, isaWorld, type IsaWorld, runIsa, startCare } from './testing.js';
 import { assignmentById } from './repo.js';
 import { budgetResumeSpreadMs, BUDGET_RESUME_SPREAD_MS, reserveForTurn } from './spend.js';
+import { agentAlertSmsBody, leadAlertTitle, lockScreenTitle } from '../workspace/lockScreenWords.js';
 import { runTurn } from './turn.js';
 
 let h: ApiHarness;
@@ -205,7 +206,7 @@ it('E905 R-ISA-29 R-ISA-20: a reply held at a budget is visible at once: the pin
   expect(sent).not.toMatch(/budget|limit|tomorrow/i);
 });
 
-it('E905 R-ISA-20: a start turn held at a budget tells the lead\'s owner at once, by the pause notification, that AI care waits for tomorrow\'s budget and that they can reach out; nothing goes to the person', async () => {
+it('E905 R-ISA-20: a start turn held at a budget tells the lead\'s owner at once, by a notification on the person, that AI care waits for tomorrow\'s budget and that they can reach out; nothing goes to the person', async () => {
   const w = await isaWorld(h);
   const lead = await isaLead(h, w.agents[0]!);
   expect((await startCare(w.agents[0]!, lead.id)).status).toBe(200);
@@ -217,11 +218,13 @@ it('E905 R-ISA-20: a start turn held at a budget tells the lead\'s owner at once
   expect((await h.su.query(`SELECT trigger_kind, status, decision->>'code' AS code FROM ai_isa_turns WHERE assignment_id = $1`, [a.id])).rows)
     .toEqual([{ trigger_kind: 'start', status: 'deferred', code: 'ISA_MODEL_PERSON_DAILY_LIMIT' }]);
   const label = (await h.su.query<{ f: string; l: string }>(`SELECT first_name AS f, last_name AS l FROM contacts WHERE id = $1`, [lead.id])).rows[0]!;
-  expect(await notices(c, 'ai_isa_paused')).toEqual([{ title: `AI care is waiting: ${label.f} ${label.l.slice(0, 1).toUpperCase()}.`, body: BUDGET_HOLD_OUTREACH, priority: 'normal', user_id: w.agents[0]!.userId }]);
+  // the neutral `system` kind: care is not paused, so the paused kind (and its lock-screen words) is not used
+  expect(await notices(c, 'system')).toEqual([{ title: `AI care is waiting: ${label.f} ${label.l.slice(0, 1).toUpperCase()}.`, body: BUDGET_HOLD_OUTREACH, priority: 'normal', user_id: w.agents[0]!.userId }]);
+  expect(await notices(c, 'ai_isa_paused')).toEqual([]);
   expect(BUDGET_HOLD_OUTREACH).toBe("AI care is waiting: today's AI budget is used up. It resumes tomorrow. You can reach out yourself now.");
   // held again on every re-run of the day: still one notification
   await runIsa(h, w.tenantId, 2);
-  expect(await notices(c, 'ai_isa_paused')).toHaveLength(1);
+  expect(await notices(c, 'system')).toHaveLength(1);
   // no unanswered-inbound card (nobody wrote), nothing to the person, no model call
   expect((await feedItems(h, lead.id)).filter((f) => f.item_type === 'unanswered_inbound')).toEqual([]);
   expect(await outbound(c)).toBe(0);
@@ -240,16 +243,42 @@ it('E905 R-ISA-20: a follow-up held at a budget tells the owner the same way, on
   await recordedToday(c, 12);
   const outBefore = await outbound(c);
   const callsBefore = w.ai.calls.length;
-  expect(await notices(c, 'ai_isa_paused')).toEqual([]);
+  expect(await notices(c, 'system')).toEqual([]);
   const followUp = () => runTurn(depsFromPlatform(h.app.platform), w.tenantId, { assignmentId: a.id, trigger: 'timer', timer: 'follow_up', epoch: a.epoch });
   expect((await followUp()).kind).toBe('retry');
   expect((await h.su.query(`SELECT status, decision->>'code' AS code FROM ai_isa_turns WHERE assignment_id = $1 AND trigger_kind = 'timer'`, [a.id])).rows)
     .toEqual([{ status: 'deferred', code: 'ISA_MODEL_PERSON_DAILY_LIMIT' }]);
-  expect((await notices(c, 'ai_isa_paused')).map((n) => n.body)).toEqual([BUDGET_HOLD_OUTREACH]);
+  expect((await notices(c, 'system')).map((n) => n.body)).toEqual([BUDGET_HOLD_OUTREACH]);
   expect((await followUp()).kind).toBe('retry');
-  expect(await notices(c, 'ai_isa_paused')).toHaveLength(1);
+  expect(await notices(c, 'system')).toHaveLength(1);
+  expect(await notices(c, 'ai_isa_paused')).toEqual([]);
   expect(await outbound(c)).toBe(outBefore);
   expect(w.ai.calls.length).toBe(callsBefore);
+});
+
+it('E905 R-ISA-20: a budget wait is never announced as a pause: what its notification shows on a lock screen and in an alert text does not say paused, and it is not of the paused kind', async () => {
+  const w = await isaWorld(h);
+  const lead = await isaLead(h, w.agents[0]!);
+  expect((await startCare(w.agents[0]!, lead.id)).status).toBe(200);
+  const a = (await assignmentOf(h, lead.id))!;
+  const c: Care = { w, lead, assignmentId: a.id, epoch: a.epoch };
+  await h.su.query(`DELETE FROM ai_runs WHERE tenant_id = $1`, [w.tenantId]);
+  await recordedToday(c, 12);
+  await runIsa(h, w.tenantId, 1);
+  expect((await h.su.query(`SELECT status, decision->>'code' AS code FROM ai_isa_turns WHERE assignment_id = $1`, [a.id])).rows).toEqual([{ status: 'deferred', code: 'ISA_MODEL_PERSON_DAILY_LIMIT' }]);
+  // care is not paused: it is live and waiting
+  expect((await assignmentOf(h, lead.id))!.paused_at).toBeNull();
+  const told = (await h.su.query<{ kind: string; title: string; body: string | null }>(`SELECT kind, title, body FROM notifications WHERE tenant_id = $1 AND subject_id = $2 ORDER BY created_at`, [w.tenantId, lead.id])).rows;
+  expect(told.map((n) => n.body)).toEqual([BUDGET_HOLD_OUTREACH]);
+  for (const n of told) {
+    expect(lockScreenTitle(n.kind)).not.toMatch(/paused/i);
+    expect(leadAlertTitle(n.kind, n.title)).not.toMatch(/paused/i);
+    expect(agentAlertSmsBody(n.kind, n.title)).not.toMatch(/paused/i);
+    expect(n.kind).not.toBe('ai_isa_paused');
+    // the stored in-app title and body do not say paused either
+    expect(`${n.title} ${n.body}`).not.toMatch(/paused/i);
+  }
+  expect(await notices(c, 'ai_isa_paused')).toEqual([]);
 });
 
 // ---- F7: a hold owned by the sweep's job does not park the sweep --------------------------------------------------
