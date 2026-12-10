@@ -46,6 +46,23 @@ export const BUDGET_HOLD_ACTIVITY = "They replied; AI care is waiting for tomorr
 export const ACTIVITY_ANSWERING = { code: 'AI_ISA_REPLY_RECEIVED', text: 'They replied; the AI assistant is answering' } as const;
 export const ACTIVITY_WAITING_BUDGET = { code: 'AI_ISA_REPLY_WAITING_BUDGET', text: BUDGET_HOLD_ACTIVITY } as const;
 
+/** The codes a turn held at a daily model-call budget carries in `decision.code` while it is `deferred` (spend.ts holdTurn). */
+export const BUDGET_HOLD_CODES = ['ISA_MODEL_PERSON_DAILY_LIMIT', 'ISA_MODEL_TENANT_DAILY_LIMIT'] as const;
+export type BudgetHoldCode = (typeof BUDGET_HOLD_CODES)[number];
+/** The turn row is waiting at a daily model-call budget now: still `deferred`, with a budget code. A turn a pause or an end retired is not. */
+export function budgetHoldCodeOf(t: { status: string; decision: Record<string, unknown> } | undefined): BudgetHoldCode | null {
+  if (t === undefined || t.status !== 'deferred') return null;
+  return BUDGET_HOLD_CODES.find((c) => c === t.decision['code']) ?? null;
+}
+/**
+ * The person panel's sentence for a turn that waits at a daily model-call budget (routes.ts: `budgetHold` and the last
+ * decision). A budget wait is not a scheduled message: the panel gives no "next message" time for it. Staff words only.
+ */
+export const BUDGET_WAIT_SENTENCES: Record<BudgetHoldCode, string> = {
+  ISA_MODEL_PERSON_DAILY_LIMIT: "AI care is waiting for tomorrow's AI budget: this person has reached the daily model-call budget. Nothing has been written or sent. It tries again on the next team-local day; you can reply or reach out yourself now.",
+  ISA_MODEL_TENANT_DAILY_LIMIT: "AI care is waiting for tomorrow's AI budget: the team has reached the daily model-call budget. Nothing has been written or sent. It tries again on the next team-local day; you can reply or reach out yourself now.",
+};
+
 const START_REFUSALS: Record<string, string> = {
   AI_ISA_OFF: 'The AI assistant is off for your team.',
   AI_ISA_NOT_CLEARED: 'Waiting on counsel review (platform:ai_isa). Nothing is sent until counsel clears it.',
@@ -156,9 +173,15 @@ export function startRefusalSentence(code: string): string {
 }
 
 type Chip = { kind: 'active' | 'waiting_reply' | 'reply_scheduled' | 'scheduling' | 'waiting_on_agent' | 'paused' | 'held' | 'ended'; sentence: string };
-export function chipOf(a: AssignmentRow, notBefore: Date | null): Chip {
+/**
+ * `notBefore` is the time a written message is scheduled for (quiet hours, a cap). `budgetHeld`: the latest turn waits
+ * at a daily model-call budget; nothing is written, so it is `held`, never "Reply scheduled" (its not_before is the
+ * budget's rollover, not a send time).
+ */
+export function chipOf(a: AssignmentRow, notBefore: Date | null, o: { budgetHeld?: boolean } = {}): Chip {
   if (a.endedAt !== null) return { kind: 'ended', sentence: `Ended: ${String(a.endReason ?? '').replace(/_/g, ' ')}` };
   if (a.pausedAt !== null) return { kind: 'paused', sentence: `Paused: ${String(a.pauseReason ?? '').replace(/_/g, ' ')} (nobody is following up)` };
+  if (o.budgetHeld) return { kind: 'held', sentence: STATE_SENTENCES.held };
   if (notBefore !== null && notBefore.getTime() > Date.now()) return { kind: 'reply_scheduled', sentence: `Reply scheduled ${notBefore.toISOString().slice(11, 16)} UTC` };
   if (a.machine.held.length > 0) return { kind: 'waiting_on_agent', sentence: `Waiting on you: ${a.machine.held[0]!.class.replace(/_/g, ' ')}` };
   if (a.machine.phase === 'scheduling' || a.machine.phase === 'booking') return { kind: 'scheduling', sentence: 'Scheduling' };

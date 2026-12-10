@@ -21,7 +21,7 @@ import { resolveEscalation } from './resolve.js';
 import * as S from './schemas.js';
 import { adminLoosening, adminPut, adminView, meView, optIn, optInLoosening, reattest, revokeOptIn } from './settings.js';
 import type { TurnDeps } from './turn.js';
-import { AI_CARE_SOURCE_CODE, ISA_BUILT_CAPABILITIES, STATE_SENTENCES, appointmentAlreadySetSentence, capabilityRow, chipOf, startRefusalSentence } from './sentences.js';
+import { AI_CARE_SOURCE_CODE, BUDGET_WAIT_SENTENCES, ISA_BUILT_CAPABILITIES, STATE_SENTENCES, appointmentAlreadySetSentence, budgetHoldCodeOf, capabilityRow, chipOf, startRefusalSentence } from './sentences.js';
 import { calendarLiveInTx, liveOfferOf } from './booking/rows.js';
 
 function depsOf(req: FastifyRequest): TurnDeps {
@@ -48,7 +48,7 @@ async function panel(req: FastifyRequest, contactId: string) {
     };
     if (a === null) {
       return { ...base, assignment: null, canResume: false, canContinue: false, continueRefusal: null, chain: [], capabilities: [], consent: [], zones: { zones: [], source: 'union' as const, sentence: 'Not under AI care.' },
-        nextAllowedSendAt: null, capsSentence: '', lastDecision: null, factsSent: [], openOffer: null, heldTopics: [], handoff: null, earlierHandoff: null };
+        nextAllowedSendAt: null, budgetHold: null, capsSentence: '', lastDecision: null, factsSent: [], openOffer: null, heldTopics: [], handoff: null, earlierHandoff: null };
     }
     // b12 review F6: the latest assignment can be a merged-away record's (ended by the merge): read-only history, its
     // turns, facts and handoff only (that record's own facts are not the survivor's, and its contact row stays hidden)
@@ -78,6 +78,11 @@ async function panel(req: FastifyRequest, contactId: string) {
         AND contact_id = ANY (app.contact_merge_tree_ids(app.tenant_id(), app.contact_merge_root(app.tenant_id(), ${contactId}::uuid)))
       ORDER BY created_at DESC, id DESC LIMIT 1`.execute(tx);
     const last = turn.rows[0];
+    // A turn held at a daily model-call budget is not a scheduled message: its not_before is the budget's rollover and
+    // nothing has been written. It feeds neither nextAllowedSendAt nor a "Reply scheduled" chip; the panel says the wait
+    // in words (budgetHold). Only while care is live: a pause or an end retires the held turn (effects.ts).
+    const heldCode = a.endedAt === null && a.pausedAt === null ? budgetHoldCodeOf(last) : null;
+    const sendAt = last === undefined || budgetHoldCodeOf(last) !== null ? null : last.not_before;
     const capsOn = new Set(opt.rows[0]?.c ?? []);
     const hd = h.rows[0];
     const ed = eh.rows[0];
@@ -104,7 +109,7 @@ async function panel(req: FastifyRequest, contactId: string) {
     return {
       ...base,
       assignment: {
-        id: a.id, side: a.side, state: (a.endedAt ? 'ended' : a.pausedAt ? 'paused' : a.machine.phase) as (typeof S.STATES)[number], chip: chipOf(a, last?.not_before ?? null),
+        id: a.id, side: a.side, state: (a.endedAt ? 'ended' : a.pausedAt ? 'paused' : a.machine.phase) as (typeof S.STATES)[number], chip: chipOf(a, sendAt, { budgetHeld: heldCode !== null }),
         epoch: a.epoch, startedAt: new Date(a.startedAt).toISOString(), pausedAt: a.pausedAt ? new Date(a.pausedAt).toISOString() : null, pauseReason: a.pauseReason,
         pausedSentence: a.pausedAt ? STATE_SENTENCES.paused : null, endedAt: a.endedAt ? new Date(a.endedAt).toISOString() : null, endReason: a.endReason,
         undoUntil: a.finalizeAt ? new Date(a.finalizeAt).toISOString() : null, ownerUserId: a.ownerUserId,
@@ -121,12 +126,12 @@ async function panel(req: FastifyRequest, contactId: string) {
         : 'Email: OK for replies within 24 h of their own verified email. Follow-ups need consent from their own form.' })),
       zones: ctx === null ? { zones: [], source: 'union' as const, sentence: 'AI care ended on a record merged into this one.' }
         : { zones: ctx.zones, source: ctx.zoneSource, sentence: ctx.zoneSource === 'explicit' ? 'Their time zone was set on the person.' : 'Every time zone they may be in (area code, addresses, the team zone and the continental US): effectively 12:00–20:00 Eastern.' },
-      nextAllowedSendAt: last?.not_before?.toISOString() ?? null,
+      nextAllowedSendAt: sendAt?.toISOString() ?? null,
+      budgetHold: heldCode === null ? null : { code: heldCode, sentence: BUDGET_WAIT_SENTENCES[heldCode] },
       capsSentence: ctx === null ? '' : `${sent.rows[0]!.n} of ${ctx.content.caps.ai24h} today`,
       // batch 13 audit ISA2B-11 (Q3): an offer refused because they already have an appointment says on which date
       lastDecision: last ? { status: last.status, codes: (last.denied as string[]).slice(0, 10), at: last.created_at.toISOString(),
-        sentence: (last.decision['code'] === 'ISA_MODEL_PERSON_DAILY_LIMIT' ? 'AI care is held: this person has reached the daily model-call budget. It retries on the next team-local day.'
-          : last.decision['code'] === 'ISA_MODEL_TENANT_DAILY_LIMIT' ? 'AI care is held: the team has reached the daily model-call budget. It retries on the next team-local day.' : null)
+        sentence: (budgetHoldCodeOf(last) !== null ? BUDGET_WAIT_SENTENCES[budgetHoldCodeOf(last)!] : null)
           ?? (last.decision['code'] === 'APPOINTMENT_ALREADY_SET' ? appointmentAlreadySetSentence(String(last.decision['appointmentOn'] ?? '')) : null) ?? `Last turn: ${last.status.replace(/_/g, ' ')}.` } : null,
       factsSent: facts.rows.map((f) => ({ factKind: f.fact_kind, listingId: f.listing_id, sentAt: f.created_at.toISOString(), source: f.source, asOf: f.as_of?.toISOString() ?? null })),
       openOffer: offerRow ? { id: offerRow.id, status: offerRow.status, slots: offerRow.slots.map((x) => ({ startsAt: new Date(x.startsAt).toISOString(), endsAt: new Date(x.endsAt).toISOString() })), expiresAt: new Date(offerRow.expiresAt).toISOString() } : null,

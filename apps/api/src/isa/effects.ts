@@ -24,7 +24,7 @@ import { pauseAiSearchesAtHandoffInTx } from './buyer/handoffSearches.js';
 import { insertPendingFactsInTx, type PlannedFacts, planFactsMessageInTx } from './buyer/facts.js';
 import { type AssignmentRow, type ChainEnv, saveMachine } from './repo.js';
 import { onEscalationInTx, renderSellerFactsInTx, writeSellerFactsInTx } from './seller/index.js';
-import { ACTIVITY_ANSWERING, ACTIVITY_WAITING_BUDGET, BUDGET_HOLD_OUTREACH, sourcePauseNote } from './sentences.js';
+import { ACTIVITY_ANSWERING, ACTIVITY_WAITING_BUDGET, BUDGET_HOLD_CODES, BUDGET_HOLD_OUTREACH, sourcePauseNote } from './sentences.js';
 
 export type IsaDeps = Pick<CommsDeps, 'db' | 'ids' | 'providers' | 'aiIsaLiveOff'>;
 
@@ -285,6 +285,11 @@ export async function cancelForAssignmentInTx(tx: Tx, a: Pick<AssignmentRow, 'id
   await sql`UPDATE ai_isa_shared_facts SET status = 'canceled' WHERE tenant_id = app.tenant_id() AND assignment_id = ${a.id} AND status = 'pending'`.execute(tx);
   await sql`UPDATE ai_isa_slot_offers SET status = 'superseded' WHERE tenant_id = app.tenant_id() AND assignment_id = ${a.id} AND status IN ('pending_delivery','offered')`.execute(tx);
   await sql`UPDATE ai_isa_turns SET status = 'canceled_paused' WHERE tenant_id = app.tenant_id() AND assignment_id = ${a.id} AND status IN ('deciding','sending')`.execute(tx);
+  // A turn held at a daily model-call budget (`deferred`, no message written) is retired with them: care that is paused
+  // or ended awaits no model call, the job parked for the rollover finds nothing to resume, and no screen says a
+  // paused conversation resumes tomorrow. Its decision keeps the budget code (why it was waiting).
+  await sql`UPDATE ai_isa_turns SET status = 'canceled_paused', not_before = NULL WHERE tenant_id = app.tenant_id() AND assignment_id = ${a.id} AND status = 'deferred'
+    AND message_id IS NULL AND decision->>'code' IN (${sql.join(BUDGET_HOLD_CODES)})`.execute(tx);
   return c.rows.length;
 }
 

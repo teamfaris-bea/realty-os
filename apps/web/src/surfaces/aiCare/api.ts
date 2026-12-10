@@ -147,6 +147,9 @@ export interface PanelResponse {
   consent: { channel: Channel; sentence: string }[];
   zones: { zones: string[]; source: 'explicit' | 'union'; sentence: string };
   nextAllowedSendAt: string | null;
+  /** A turn waits at a daily AI budget (nothing written or sent): the API's sentence. Never a time in nextAllowedSendAt.
+   *  Absent from an older API. */
+  budgetHold?: { code: string; sentence: string } | null;
   capsSentence: string;
   lastDecision: { status: string; codes: string[]; at: string; sentence: string } | null;
   factsSent: { factKind: string; listingId: string | null; sentAt: string; source: string | null; asOf: string | null }[];
