@@ -1,13 +1,10 @@
 // The three screens an agent was missing: add a task from the contact page, the stage board, and promises.
-// Phone and desktop. Synthetic data only.
-import { existsSync, mkdirSync } from 'node:fs';
+// Phone and desktop. Synthetic data only. Screenshots when DAY_SHOTS_DIR names a directory.
+import { mkdirSync } from 'node:fs';
 import { type Locator, type Page, expect, test } from 'playwright/test';
 import { type DayStack, type DayWorld, startDayStack } from './stack.js';
 
-const SHOTS = '/opt/cursor/artifacts/day-screens';
-
-// Use the system Chrome when Playwright's own Chromium is not installed (local cloud agents).
-if (existsSync('/opt/google/chrome/chrome')) test.use({ launchOptions: { executablePath: '/opt/google/chrome/chrome' } });
+const SHOTS = process.env.DAY_SHOTS_DIR ?? '';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -17,7 +14,7 @@ let sam: { id: string; name: string };
 
 test.beforeAll(async () => {
   test.setTimeout(300_000);
-  mkdirSync(SHOTS, { recursive: true });
+  if (SHOTS) mkdirSync(SHOTS, { recursive: true });
   stack = await startDayStack();
   world = await stack.fixture<DayWorld>('/world');
   sam = await stack.fixture('/contact', { firstName: 'Sam', lastName: 'Lee' });
@@ -40,6 +37,7 @@ async function tap(page: Page, target: Locator, counter: { taps: number }) {
 }
 
 async function shot(page: Page, name: string) {
+  if (!SHOTS) return;
   const kind = isPhone(page) ? 'phone' : 'desktop';
   await page.screenshot({ path: `${SHOTS}/${kind}-${name}.png`, fullPage: true });
 }
@@ -61,7 +59,7 @@ async function openMore(page: Page, label: string) {
   }
 }
 
-test('add a promise from the contact page in 3 taps; it shows on the timeline and on Tasks; a wrong assignee is refused', async ({ page }) => {
+test('add a promise from the contact page in 3 taps; it shows on the timeline and on Tasks; an agent is offered nobody else to assign to', async ({ page }) => {
   test.setTimeout(120_000);
   await signIn(page, world.email, world.password);
   await page.goto(`${stack.webUrl}/contacts/${sam.id}`);
@@ -86,10 +84,10 @@ test('add a promise from the contact page in 3 taps; it shows on the timeline an
   await page.goto(`${stack.webUrl}/contacts/${sam.id}`);
   await page.getByRole('region', { name: 'Tasks' }).getByRole('button', { name: 'Add a task' }).click();
   const again = page.getByRole('dialog', { name: 'Add a task for Sam Lee' });
-  await again.getByLabel('What').fill('Not for Blake');
-  await again.getByLabel('Assign to').selectOption({ label: 'Blake Chen' });
-  await again.getByRole('button', { name: 'Add' }).click();
-  await expect(again.getByRole('alert')).toHaveText("That person can't be assigned this task.");
+  await expect(again.getByLabel('What')).toBeVisible();
+  // R-DAY-1: an agent assigns only to themselves, so the sheet has no "Assign to" (the server's refusal of a member
+  // a lead may not assign to, and of a promise for someone else, is covered in apps/api workspace/tasks.test.ts)
+  await expect(again.getByLabel('Assign to')).toHaveCount(0);
 });
 
 test('the pipeline board shows stage counts, filters by agent, and a move writes the stage', async ({ page }) => {
@@ -138,7 +136,7 @@ test('promises lists the overdue one first and Done removes it', async ({ page }
   await expect(page.locator('section').filter({ has: page.getByRole('heading', { name: 'Overdue' }) })).toHaveCount(0);
 });
 
-test('a team lead sees a teammate’s promise and not another team’s', async ({ page }) => {
+test('a team lead sees their agents’ promises and narrows them to one agent', async ({ page }) => {
   test.setTimeout(120_000);
   await signIn(page, world.lead.email, world.lead.password);
   await openMore(page, 'Promises');
