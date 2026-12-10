@@ -19,6 +19,7 @@ import { systemActor } from '../worker/systemActor.js';
 import { feedOf } from '../workspace/testing.js';
 import { leadsHandlers } from './handlers.js';
 import { REFERRAL_TASK_TITLE, REFERRAL_UPDATE_JOB, referralTaskDueAt, referralTaskNotes, referralUpdateTaskId, remindReferralUpdates } from './referralUpdate.js';
+import * as referralRepo from './repos/referralUpdate.js';
 import { command, contactState, leadsWorld, postIntake } from './testing.js';
 
 let h: ApiHarness;
@@ -357,6 +358,47 @@ describe('R-LSRC-11 the day-five referral update reminder', () => {
     await remind();
     await remind();
     expect((await tasksOf(lead.contactId)).map((t) => t.status)).toEqual(['done', 'done']);
+  });
+
+  it('R-LSRC-11 E1273: the pages of a run never read a row twice: with a page size of 1, page 2 does not return page 1\'s row, although the arrival carries microseconds a JavaScript date cannot hold', async () => {
+    // a team of its own, so the pages hold exactly these three referrals
+    const team = await leadsWorld(h, { agents: 1 });
+    const src = await call<{ source: { id: string }; ingestToken: string }>(team.owner, 'POST', '/lead-sources', { name: 'Paged referrals', kind: 'referral' });
+    expect(src.status).toBe(201);
+    const ids: string[] = [];
+    for (const [i, fullName] of ['Lou Abbot', 'Mo Barlow', 'Ned Corby'].entries()) {
+      const a = await arrive(src.body.ingestToken, { fullName });
+      await accept(a.contactId, team.agents);
+      // clock fixture: arrived six days ago, a minute apart, each at a moment with microseconds (as every real arrival has)
+      await h.su.query(
+        `UPDATE lead_inquiries SET received_at = date_trunc('second', received_at) - interval '6 days' + $2::int * interval '1 minute' + interval '0.000457 seconds',
+                                   created_at = date_trunc('second', created_at) - interval '6 days' + $2::int * interval '1 minute' + interval '0.000457 seconds' WHERE id = $1`,
+        [a.inquiryId, i],
+      );
+      ids.push(a.contactId);
+    }
+    const pages = await withTenantTx(systemActor(team.tenantId, 'worker'), async (tx, now) => {
+      const [from, to] = [new Date(now - 19 * DAY_MS), new Date(now - 5 * DAY_MS)];
+      const whole = await referralRepo.dueReferrals(tx, from, to, null, 50);
+      const one: referralRepo.DueReferralRow[][] = [];
+      let after: Parameters<typeof referralRepo.dueReferrals>[3] = null;
+      for (let i = 0; i < 5; i++) {
+        const page = await referralRepo.dueReferrals(tx, from, to, after, 1);
+        one.push(page);
+        if (page.length === 0) break;
+        after = referralRepo.cursorAfter(page[0]!);
+      }
+      return { whole: whole.map((r) => r.contact_id), one: one.map((p) => p.map((r) => r.contact_id)) };
+    }, { db: h.database });
+    expect(pages.whole).toEqual(ids);
+    // page 2 is the second person, never page 1's row again; three pages of one, then an empty page
+    expect(pages.one[1]).toEqual([ids[1]]);
+    expect(pages.one).toEqual([[ids[0]], [ids[1]], [ids[2]], []]);
+
+    // the job itself, reading one row a page: each person is read once and gets one task
+    const run = await withTenantTx(systemActor(team.tenantId, 'worker'), (tx, now) => remindReferralUpdates(tx, now as Instant, 1), { db: h.database });
+    expect(run).toEqual({ read: 3, opened: 3 });
+    for (const id of ids) expect((await tasksOf(id)).map((t) => t.title)).toEqual(['Update this referral']);
   });
 
   it('R-LSRC-11 E1273: only a source the Owner marked "referral"; a fingerprint duplicate does not restart the five days; a person nobody owns waits for an owner; an inquiry older than the look-back gets nothing; another team is never touched', async () => {

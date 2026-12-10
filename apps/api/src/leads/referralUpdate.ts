@@ -67,17 +67,20 @@ export function referralTaskDueAt(now: Instant, z: IanaZone): Instant {
   return resolveLocal(localDateOf(plusMs(noon, DAY_MS), z), localTime('09:00'), z, 'earlier');
 }
 
-/** One pass for the tenant of `tx` (the system actor). `read` counts the due persons looked at, `opened` the tasks written. */
-export async function remindReferralUpdates(tx: Tx, now: Instant): Promise<{ read: number; opened: number }> {
+/**
+ * One pass for the tenant of `tx` (the system actor). `read` counts the due persons looked at, each once, `opened`
+ * the tasks written. `pageSize` is for tests only (the job always reads PAGE).
+ */
+export async function remindReferralUpdates(tx: Tx, now: Instant, pageSize = PAGE): Promise<{ read: number; opened: number }> {
   const to = new Date(now - REFERRAL_REMIND_AFTER_DAYS * DAY_MS);
   const from = new Date(now - (REFERRAL_REMIND_AFTER_DAYS + REFERRAL_LOOK_BACK_DAYS) * DAY_MS);
   const dueTz = await repo.teamTimezone(tx);
   const dueAt = new Date(referralTaskDueAt(now, zone(dueTz)));
   let read = 0;
   let opened = 0;
-  let after: { arrived_at: Date; contact_id: string } | null = null;
+  let after: repo.DueReferralCursor | null = null;
   for (;;) {
-    const rows: repo.DueReferralRow[] = await repo.dueReferrals(tx, from, to, after, PAGE);
+    const rows: repo.DueReferralRow[] = await repo.dueReferrals(tx, from, to, after, pageSize);
     read += rows.length;
     // every reminder task these persons could already have: one derived id per referral inquiry of theirs
     const taskIdsOf = new Map<string, string[]>();
@@ -97,9 +100,8 @@ export async function remindReferralUpdates(tx: Tx, now: Instant): Promise<{ rea
       if (made) opened++;
       if (opened >= PER_RUN) return { read, opened };
     }
-    if (rows.length < PAGE) return { read, opened };
-    const last = rows[rows.length - 1]!;
-    after = { arrived_at: last.arrived_at, contact_id: last.contact_id };
+    if (rows.length < pageSize) return { read, opened };
+    after = repo.cursorAfter(rows[rows.length - 1]!);
   }
 }
 

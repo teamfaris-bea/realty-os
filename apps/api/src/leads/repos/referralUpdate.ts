@@ -20,17 +20,28 @@ export interface DueReferralRow {
   /** the person's newest referral inquiry */
   inquiry_id: string;
   arrived_at: Date;
+  /** the same arrival as Postgres prints it, microseconds kept: what the keyset cursor carries (a Date holds milliseconds only) */
+  arrived_at_exact: string;
   owner_user_id: string;
 }
+
+/** Where a page ended: (arrival, person), the arrival as the text Postgres printed in this same transaction. */
+export interface DueReferralCursor {
+  arrived_at_exact: string;
+  contact_id: string;
+}
+
+/** The cursor that reads on after `last`. The arrival goes back exactly as it was read, never through a Date: a Date would drop the microseconds and the next page would start with `last` again. */
+export const cursorAfter = (last: DueReferralRow): DueReferralCursor => ({ arrived_at_exact: last.arrived_at_exact, contact_id: last.contact_id });
 
 /**
  * Owned persons (an active owner) whose NEWEST referral inquiry arrived in (from, to] and who have had no human
  * update at or after that arrival: a member's note, a logged activity, a person's text, email or chat reply that was
  * not reported failed, a person's call, or the lead's own call that a person answered. A fingerprint duplicate is
- * not an inquiry here. Keyset pages by (arrival, person).
+ * not an inquiry here. Keyset pages by (arrival, person); the cursor's arrival is text, exact to the microsecond.
  */
-export async function dueReferrals(tx: Tx, from: Date, to: Date, after: { arrived_at: Date; contact_id: string } | null, limit: number): Promise<DueReferralRow[]> {
-  const page = after ? sql`AND (i.arrived_at, i.contact_id) > (${after.arrived_at.toISOString()}::timestamptz, ${after.contact_id}::uuid)` : sql``;
+export async function dueReferrals(tx: Tx, from: Date, to: Date, after: DueReferralCursor | null, limit: number): Promise<DueReferralRow[]> {
+  const page = after ? sql`AND (i.arrived_at, i.contact_id) > (${after.arrived_at_exact}::timestamptz, ${after.contact_id}::uuid)` : sql``;
   const r = await sql<DueReferralRow>`
     WITH newest AS (
       -- any referral inquiry newer than the window's start is in this set, so the first row per person IS their newest
@@ -40,7 +51,7 @@ export async function dueReferrals(tx: Tx, from: Date, to: Date, after: { arrive
        WHERE i.tenant_id = app.tenant_id() AND s.kind = 'referral' AND i.outcome <> 'duplicate_ignored'
          AND ${ARRIVAL} > ${from.toISOString()}::timestamptz
        ORDER BY i.contact_id, ${ARRIVAL} DESC, i.id DESC)
-    SELECT i.contact_id, i.id AS inquiry_id, i.arrived_at, c.owner_user_id
+    SELECT i.contact_id, i.id AS inquiry_id, i.arrived_at, i.arrived_at::text AS arrived_at_exact, c.owner_user_id
       FROM newest i
       JOIN contacts c ON c.tenant_id = i.tenant_id AND c.id = i.contact_id
       JOIN memberships o ON o.tenant_id = c.tenant_id AND o.user_id = c.owner_user_id AND o.status = 'active'
