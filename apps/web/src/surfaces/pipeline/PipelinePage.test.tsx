@@ -12,6 +12,7 @@ import { FakeFetch, renderApp, sessionFixture, tableWith } from '../../shell/tes
 import { IDS } from '../feed/lib/testing.js';
 import type { PersonView } from '../people/api.js';
 import { surface as pipelineSurface } from './index.js';
+import { BOARD_PREVIEW_FAILED } from './PipelinePage.js';
 
 const BLAKE = '01900000-0000-7000-8000-0000000000bb';
 
@@ -251,6 +252,49 @@ describe('Pipeline', () => {
     await u.click(within(dialog).getByRole('button', { name: 'Try again' }));
     await waitFor(() => expect(fake.callsTo(previewKey('connected')).length).toBeGreaterThan(asked));
     expect(fake.callsTo(STAGE_POST)).toHaveLength(0);
+  });
+
+  it('R-DAY-2: what the change will do, the locked reason and a preview that could not be read are each directly above the confirm button, in the part of Move that stays on screen', async () => {
+    mount([], {
+      previews: {
+        under_contract: { status: 200, body: STARTS },
+        active: { status: 200, body: { ...PREVIEW, allowed: false, lockedReason: 'STAGE_NEEDS_CONTACT' } },
+        connected: { status: 500, body: { error: { code: 'INTERNAL_ERROR', requestId: 'r' } } },
+      },
+    });
+    const u = userEvent.setup();
+    await u.click(await screen.findByRole('button', { name: 'Move Jane Doe' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Move Jane Doe' });
+    // the eight stages scroll in the body; the footer is the part a phone always shows (design/Dialog)
+    const body = within(dialog).getByTestId('dialog-body');
+    const footer = within(dialog).getByTestId('dialog-footer');
+    expect(within(body).getByRole('radiogroup', { name: 'Stages' })).toBeInTheDocument();
+    expect(within(footer).queryByRole('radio')).toBeNull();
+    /** The element right before the confirm button: nothing sits between the preview and the button. */
+    const aboveConfirm = (name: string) => within(footer).getByRole('button', { name }).previousElementSibling as HTMLElement;
+    const pick = async (name: RegExp) => {
+      const radio = within(body).getByRole('radio', { name });
+      await waitFor(() => expect(radio).toBeEnabled());
+      await u.click(radio);
+    };
+    // what the change will do
+    await pick(/Under contract/);
+    const starts = await within(dialog).findByText('Will start: Buyer plan. No message is due from it yet.');
+    expect(aboveConfirm('Change to Under contract')).toContainElement(starts);
+    await waitFor(() => expect(within(footer).getByRole('button', { name: 'Change to Under contract' })).toBeEnabled());
+    // the locked reason
+    await pick(/Active client/);
+    const lockedLine = await within(dialog).findByText('Locked for now: reach them first.');
+    expect(aboveConfirm('Change to Active client')).toContainElement(lockedLine);
+    expect(within(footer).getByRole('button', { name: 'Change to Active client' })).toBeDisabled();
+    // a preview that could not be read, with its Try again
+    await pick(/^Connected/);
+    const failed = await within(dialog).findByText(BOARD_PREVIEW_FAILED);
+    expect(aboveConfirm('Change to Connected')).toContainElement(failed);
+    expect(within(aboveConfirm('Change to Connected')).getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+    expect(within(footer).getByRole('button', { name: 'Change to Connected' })).toBeDisabled();
+    // the footnote about what no stage change does stays under the stages
+    expect(within(body).getByTestId('stage-never-note')).toBeInTheDocument();
   });
 
   it('on a desktop, a drop onto a locked stage is refused with the Move dialog’s explanation and does not post', async () => {
