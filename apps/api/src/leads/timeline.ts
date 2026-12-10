@@ -1,5 +1,7 @@
 // GET /contacts/:id/timeline (BUILD_PLAN module 11): messages, calls, notes, ownership changes (with
-// their reason code and note), appointments and behavior events, newest first, cursor-paginated.
+// their reason code and note), appointments, behavior events, stage changes and the tasks about the
+// person (migration 0124, R-DAY-6: `type: 'task'`, `detail` '<kind>:<status>', `preview` the title; one
+// line per task, at the time it was created, or completed once done), newest first, cursor-paginated.
 // Authorized as contact.view_detail (§3 "View phones, emails, timeline, history"); the view is
 // security_invoker, so a pond/offer-card viewer gets nothing from it even if the matrix were wrong
 // (RLS: ledger rows need contact detail, R-PERM-6).

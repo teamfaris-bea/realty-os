@@ -12,16 +12,23 @@ import { Link, useLocation } from 'react-router-dom';
 import { Button, Card, CheckThis, EmptyState, EvidenceLink, Notice } from '../../design/index.js';
 import { type ApiError, messageFor, useApi } from '../../shell/index.js';
 import { AgentSheetsProvider, appointmentLabel, useAgentSheets } from '../feed/lib/AgentSheets.js';
-import { evidenceView, formatDateTime } from '../feed/lib/format.js';
+import { evidenceView } from '../feed/lib/format.js';
 import { useMutate, useNow } from '../feed/lib/hooks.js';
 import { AGENT_ERROR_MESSAGES } from '../feed/lib/messages.js';
+import { type TaskDue, allDayWindow, taskDueText } from '../feed/lib/taskDue.js';
 import type { AppointmentView, TaskView } from '../feed/lib/types.js';
 
 export type TaskGroup = 'overdue' | 'today' | 'later' | 'undated';
 
-/** Which group a task belongs to at `now` in the viewer's day (pure; unit-tested). */
-export function groupOf(t: Pick<TaskView, 'dueAt'>, now: number): TaskGroup {
+/**
+ * Which group a task belongs to at `now` (pure; unit-tested). A timed task: by its due instant, in the viewer's day.
+ * An ALL-DAY task (R-DAY-4): by its day in the task's own zone, with core's deadline (`taskDeadline`): Today from the
+ * start of that day to its end, overdue only once the day has ended there, Later before it begins.
+ */
+export function groupOf(t: TaskDue, now: number): TaskGroup {
   if (!t.dueAt) return 'undated';
+  const day = allDayWindow(t);
+  if (day) return now >= day.end ? 'overdue' : now >= day.start ? 'today' : 'later';
   const due = Date.parse(t.dueAt);
   if (due < now) return 'overdue';
   const end = new Date(now);
@@ -141,7 +148,7 @@ function TaskRow({ task, overdue }: { task: TaskView; overdue: boolean }) {
         <div className="min-w-0 flex-1">
           <p className="text-[16px] font-medium text-ink">{task.title}</p>
           <p className={`text-[14px] ${overdue ? 'text-danger' : 'text-ink-muted'}`}>
-            {task.dueAt ? `${overdue ? 'Was due' : 'Due'} ${formatDateTime(task.dueAt)}` : 'No date'}
+            {task.dueAt ? `${overdue ? 'Was due' : 'Due'} ${taskDueText(task)}` : 'No date'}
             {task.contact ? (
               <>
                 {' · '}

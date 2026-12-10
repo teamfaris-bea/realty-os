@@ -1,13 +1,27 @@
 // Tasks (BUILD_PLAN module 14; A5 promise tasks; R-AST-5).
 //
-//   GET   /tasks             the caller's tasks (or every visible one: scope=visible)          self (RLS)
-//   POST  /tasks             create (assignee: self; Owner/Admin anyone; TL their team)        self (RLS)
+//   GET   /tasks             the caller's tasks (or every visible one: scope=visible), narrowed
+//                            by status, contactId, dealId, kind and assigneeUserId (R-DAY-8)     self (RLS)
+//   POST  /tasks             create (assignee: self; Owner/Admin anyone; TL their team; a
+//                            promise only for oneself, R-DAY-1); `id` makes a retry the same
+//                            task (R-STG-6)                                                      self (RLS)
 //   GET   /tasks/:id         one task, with the evidence of an assistant-made promise          self (RLS)
 //   PATCH /tasks/:id         edit / complete / cancel / reassign                                self (RLS)
 //
 // Visibility is the tasks policy (tenant-wide, assignee, contact detail visible, or deal visible). A task
 // about a contact, deal or listing the caller cannot see is refused as NOT_FOUND before the insert, so a
-// foreign-key check can never reveal that the row exists (R-PERM-5).
+// foreign-key check can never reveal that the row exists (R-PERM-5). The filters of GET /tasks only narrow
+// what that policy shows: `kind=promise` is what /promises lists, and `assigneeUserId` is a lead narrowing
+// the team's list to one member.
+//
+// R-DAY-1: a promise is what a person told someone themselves. One typed in here is recorded for the
+// caller only: `kind: 'promise'` with another assignee is 422 PROMISE_FOR_SELF_ONLY for every role, before
+// the assignment check. An assistant-made promise does not come through this route (the call pipeline and
+// the voice handback insert their own rows, with the evidence).
+//
+// A task about a person is also one line on that person's timeline (the tasks branch of the
+// `contact_timeline` view, migration 0124, R-DAY-6): at created_at while open or canceled, at completed_at
+// once done. Nothing here writes a second row for it.
 //
 // R-AST-5: an assistant-made promise whose date the assistant could not pin (`needs_review`) has no due
 // date. Setting one is the agent pinning it: the same update clears needs_review, so a date the agent did
@@ -98,6 +112,8 @@ export async function listTasks(tx: Tx, actor: UserActor, envelope: EnvelopeServ
        AND (NOT ${mine} OR t.assignee_user_id = ${actor.userId})
        AND (${q.contactId ?? null}::uuid IS NULL OR t.contact_id = ${q.contactId ?? null}::uuid)
        AND (${q.dealId ?? null}::uuid IS NULL OR t.deal_id = ${q.dealId ?? null}::uuid)
+       AND (${q.kind ?? null}::text IS NULL OR t.kind = ${q.kind ?? null})
+       AND (${q.assigneeUserId ?? null}::uuid IS NULL OR t.assignee_user_id = ${q.assigneeUserId ?? null}::uuid)
      ORDER BY (t.status = 'open') DESC, t.due_at NULLS LAST, t.created_at DESC, t.id
      LIMIT ${q.limit ?? 100}`.execute(tx);
   return views(tx, actor, envelope, r.rows);
@@ -148,6 +164,10 @@ export async function createTaskOnce(tx: Tx, actor: UserActor, ids: IdGenerator,
   }
   await assertRefsVisible(tx, b);
   const assignee = b.assigneeUserId ?? actor.userId;
+  // R-DAY-1: a promise is something its assignee told the person themselves ("You promised this" on their Today card,
+  // "<member> made it" on the team queue). Nobody records one in another member's name, whatever their role; the
+  // refusal comes before the assignment check, so it says nothing about who may be assigned to.
+  if (b.kind === 'promise' && assignee !== actor.userId) throw new AppError('PROMISE_FOR_SELF_ONLY');
   await assertAssignable(tx, actor, assignee);
   const id = b.id ?? ids.next<'TaskId'>();
   const r = await sql`

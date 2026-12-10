@@ -46,6 +46,8 @@ export const AGENT_ERROR_MESSAGES: Record<string, string> = {
   FEED_ITEM_NOT_OPEN: 'This card was already handled.',
   DEAL_STAGE_INVALID: "A deal can't move to that stage from here.",
   ASSIGNEE_NOT_ELIGIBLE: "That person can't be assigned this task.",
+  // R-DAY-1: POST /tasks refuses a promise that names someone other than the caller
+  PROMISE_FOR_SELF_ONLY: 'A promise is something you told them yourself. Add it for yourself, or add a follow-up for someone else.',
   VERSION_CONFLICT: 'Someone changed this while you were editing. What you see now is up to date; make your change again.',
 };
 

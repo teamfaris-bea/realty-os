@@ -1,6 +1,7 @@
 // Contact timeline (BUILD_PLAN module 11): the `contact_timeline` view (security_invoker, so the
 // caller's RLS applies to every base table: messages, calls, notes, the ownership ledger,
-// appointments, behavior events). Keyset pagination on (occurred_at, item_id), newest first.
+// appointments, behavior events, stage events, and tasks since migration 0124, R-DAY-6). Keyset
+// pagination on (occurred_at, item_id), newest first.
 import type { Tx } from '@realty/db';
 import { sql } from 'kysely';
 
