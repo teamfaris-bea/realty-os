@@ -9,7 +9,8 @@
 // (source lead_email, R-LEM-13), a call summary and an imported note are not.
 //
 // Indexes: lead_inquiries_source_arrival_idx (one range per referral source), the contacts primary key,
-// notes / messages / calls by their contact index, lead_inquiries_contact_idx, the tasks primary key.
+// notes / messages / calls by their contact index, lead_inquiries_contact_idx, the tasks primary key, the
+// tenant_settings primary key.
 import type { Tx } from '@realty/db';
 import { sql } from 'kysely';
 import { ANSWERED_CALL, ARRIVAL, HUMAN_CALL, HUMAN_MESSAGE, SEND_FAILED } from '../../accountability/repos/teamQueue.js';
@@ -81,11 +82,20 @@ export async function reminderTasks(tx: Tx, taskIds: readonly string[]): Promise
   return r.rows;
 }
 
-/** The reminder task; its derived id is the dedupe key (tasks have no dedupe column), so a rerun inserts nothing. */
-export async function insertReminderTask(tx: Tx, t: { id: string; assigneeUserId: string; contactId: string; title: string; notes: string; dueAt: Date }): Promise<boolean> {
+/** The team's own time zone (tenant_settings.default_timezone), the zone of its all-day tasks. */
+export async function teamTimezone(tx: Tx): Promise<string> {
+  const r = await sql<{ tz: string }>`SELECT default_timezone AS tz FROM tenant_settings WHERE tenant_id = app.tenant_id()`.execute(tx);
+  return r.rows[0]?.tz ?? 'UTC';
+}
+
+/**
+ * The reminder task, all-day on the local date of `dueAt` in `dueTz` (due_all_day with due_tz, as every all-day
+ * task is stored). Its derived id is the dedupe key (tasks have no dedupe column), so a rerun inserts nothing.
+ */
+export async function insertReminderTask(tx: Tx, t: { id: string; assigneeUserId: string; contactId: string; title: string; notes: string; dueAt: Date; dueTz: string }): Promise<boolean> {
   const r = await sql`
-    INSERT INTO tasks (tenant_id, id, assignee_user_id, contact_id, kind, title, notes, due_at, status, created_by_kind)
-    VALUES (app.tenant_id(), ${t.id}::uuid, ${t.assigneeUserId}::uuid, ${t.contactId}::uuid, 'follow_up', ${t.title}, ${t.notes}, ${t.dueAt.toISOString()}::timestamptz, 'open', 'system')
+    INSERT INTO tasks (tenant_id, id, assignee_user_id, contact_id, kind, title, notes, due_at, due_all_day, due_tz, status, created_by_kind)
+    VALUES (app.tenant_id(), ${t.id}::uuid, ${t.assigneeUserId}::uuid, ${t.contactId}::uuid, 'follow_up', ${t.title}, ${t.notes}, ${t.dueAt.toISOString()}::timestamptz, true, ${t.dueTz}, 'open', 'system')
     ON CONFLICT (tenant_id, id) DO NOTHING`.execute(tx);
   return Number(r.numAffectedRows ?? 0n) === 1;
 }

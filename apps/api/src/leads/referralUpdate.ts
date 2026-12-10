@@ -7,7 +7,9 @@
 //
 // Once an hour, per team: a person with an active owner whose NEWEST referral inquiry arrived at least five days ago
 // (and no more than REFERRAL_LOOK_BACK_DAYS before that), with no human update since it arrived, gets ONE open task
-// for their owner, due now. A human update is a member's note, a logged activity, a person's text, email or chat
+// for their owner: an all-day task due on the team-local calendar day AFTER the day of the run (the team's zone is
+// tenant_settings.default_timezone, stored on the task as for every all-day task), so the owner always has at least
+// one whole day and is never past due on a task the system has just made. A human update is a member's note, a logged activity, a person's text, email or chat
 // reply, a person's call, or the lead's own call that a person answered (repos/referralUpdate.ts). The automated
 // first response and a lead email's system note are never one.
 //
@@ -19,8 +21,7 @@
 //     record gets none.
 //   - The job writes the task and nothing else: no message, no draft, no notification and no feed row (the feed
 //     cards a due task by itself). It never contacts the client or the program.
-import type { Instant } from '@realty/core/foundation';
-import { DAY_MS } from '@realty/core/foundation';
+import { DAY_MS, type IanaZone, type Instant, localDateOf, localTime, plusMs, resolveLocal, zone } from '@realty/core/foundation';
 import { type Tx, derivedCommandId } from '@realty/db';
 import { jobPayload } from '../worker/payload.js';
 import type { TxJobHandler } from '../worker/types.js';
@@ -46,10 +47,23 @@ export function referralUpdateTaskId(inquiryId: string): string {
   return derivedCommandId('leads.referral_update', inquiryId);
 }
 
+/**
+ * The stored due instant of a reminder opened at `now`: 09:00 on the local calendar day after `now` in the team's
+ * zone. The task is all-day, so its deadline is the END of that day (core taskDeadline), whatever the hour here;
+ * 09:00 is the hour the other system-made all-day task uses (the annual reminder of R-PAR-20).
+ */
+export function referralTaskDueAt(now: Instant, z: IanaZone): Instant {
+  // step a day from local noon: no DST change can skip or repeat a local date that way
+  const noon = resolveLocal(localDateOf(now, z), localTime('12:00'), z, 'earlier');
+  return resolveLocal(localDateOf(plusMs(noon, DAY_MS), z), localTime('09:00'), z, 'earlier');
+}
+
 /** One pass for the tenant of `tx` (the system actor). `read` counts the due persons looked at, `opened` the tasks written. */
 export async function remindReferralUpdates(tx: Tx, now: Instant): Promise<{ read: number; opened: number }> {
   const to = new Date(now - REFERRAL_REMIND_AFTER_DAYS * DAY_MS);
   const from = new Date(now - (REFERRAL_REMIND_AFTER_DAYS + REFERRAL_LOOK_BACK_DAYS) * DAY_MS);
+  const dueTz = await repo.teamTimezone(tx);
+  const dueAt = new Date(referralTaskDueAt(now, zone(dueTz)));
   let read = 0;
   let opened = 0;
   let after: { arrived_at: Date; contact_id: string } | null = null;
@@ -68,7 +82,7 @@ export async function remindReferralUpdates(tx: Tx, now: Instant): Promise<{ rea
       const id = referralUpdateTaskId(row.inquiry_id);
       if (existing.has(id)) continue; // this inquiry has had its reminder
       if ((taskIdsOf.get(row.contact_id) ?? []).some((t) => existing.get(t) === true)) continue; // the person's earlier reminder is still open
-      const made = await repo.insertReminderTask(tx, { id, assigneeUserId: row.owner_user_id, contactId: row.contact_id, title: REFERRAL_TASK_TITLE, notes: REFERRAL_TASK_NOTES, dueAt: new Date(now) });
+      const made = await repo.insertReminderTask(tx, { id, assigneeUserId: row.owner_user_id, contactId: row.contact_id, title: REFERRAL_TASK_TITLE, notes: REFERRAL_TASK_NOTES, dueAt, dueTz });
       if (made) opened++;
       if (opened >= PER_RUN) return { read, opened };
     }
