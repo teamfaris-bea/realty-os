@@ -298,12 +298,14 @@ async function txA(deps: TurnDeps, tenantId: string, p: TurnPayload, run: TurnRu
     // R-ISA-9, R-ISA-20 (b19 second review, F9): a start or a follow-up is an initiated message. When dispatch would
     // refuse it on every bound channel for want of consent evidence, no model call is reserved or made for it: the
     // machine drops the pending call (it is not left awaiting the model, and the next follow-up is scheduled), and the
-    // turn is recorded blocked with dispatch's own code. Dispatch still checks whatever is sent later.
+    // turn is recorded blocked with dispatch's own code, also among its denied codes: no message is written, so the
+    // person's AI care panel is where staff read why nothing went out. Dispatch still checks whatever is sent later.
     const unsendable = awaiting !== undefined && (event.type === 'start' || followUp) && (await initiatedEvidenceMissingInTx(tx, a, ctx.channels));
     if (unsendable) {
       const dropped = step(r.state, { type: 'model_dropped', at: now, epoch: a.epoch }, ctx.facts);
       const out = await applyActionsInTx({ tx, deps, actor: actor(tenantId), ctx, now, turnId: turn.id, pinnedSeq: conv.seq }, { state: dropped.state, actions: [...r.actions.filter((x) => x.kind !== 'await_model'), ...dropped.actions] });
       await sql`UPDATE ai_isa_turns SET status = CASE WHEN ${out.ended} THEN 'handed_off' ELSE 'blocked' END, decision = decision || '{"code":"ISA_CONSENT_EVIDENCE_MISSING"}'::jsonb,
+          denied = '["ISA_CONSENT_EVIDENCE_MISSING"]'::jsonb,
           state_after = ${dropped.state.ended !== null ? 'ended' : dropped.state.phase}
         WHERE tenant_id = app.tenant_id() AND id = ${turn.id} AND status = 'deciding'`.execute(tx);
       return { kind: 'done', code: 'ISA_CONSENT_EVIDENCE_MISSING' } as const;

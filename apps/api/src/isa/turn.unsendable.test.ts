@@ -12,6 +12,7 @@ import { depsFromPlatform } from '../comms/runtime.js';
 import { inboundSms } from '../comms/testing.js';
 import { aiMessages, grantInitiated, initiatedDayNow, isaLead, isaWorld, type IsaLead, type IsaWorld, openZone, runIsa, startCare } from './testing.js';
 import { runTurn, type TurnPayload, type TurnResult } from './turn.js';
+import { call } from '../workspace/testing.js';
 
 let h: ApiHarness;
 let w: IsaWorld;
@@ -92,6 +93,10 @@ it('R-ISA-9 R-ISA-20: a start for a person with no consent evidence and no messa
   expect(await turnsOf(care.id, 'start')).toEqual([{ trigger_kind: 'start', status: 'blocked', code: 'ISA_CONSENT_EVIDENCE_MISSING', ai_run_id: null, message_id: null }]);
   expect({ awaiting: care.awaiting, ended: care.ended_at, paused: care.paused_at }).toEqual({ awaiting: false, ended: null, paused: null });
   expect(await pendingFollowUps(care.id)).toHaveLength(1);
+  // no message was written, so the thread shows nothing: the person's AI care panel must say why (the code the turn recorded)
+  const panel = await call<{ lastDecision: { status: string; codes: string[] } | null }>(w.agents[0]!, 'GET', `/contacts/${l.id}/ai-isa`);
+  expect(panel.status).toBe(200);
+  expect(panel.body.lastDecision).toMatchObject({ status: 'blocked', codes: ['ISA_CONSENT_EVIDENCE_MISSING'] });
   // the person's own message is still answered: a reply needs no grant
   expect((await inboundSms(h, l.phone, w.mainNumber, 'Hi, is the house on Alder Row still for sale?')).statusCode).toBe(200);
   await runIsa(h, w.tenantId, 2);
