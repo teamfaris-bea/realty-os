@@ -5,7 +5,7 @@
 // real first-response job. The superuser pool only reads state back, moves clocks (an inquiry that arrived five
 // days ago) and writes the two rows with no short application path here (a provider failure, an answered inbound
 // call). The job opens a task and nothing else: it never sends, drafts or notifies. Invented people and sources only.
-import { DAY_MS, type Instant, addLocalDays, instant, localDate, localDateOf, localTime, resolveLocal, startOfLocalDay, zone } from '@realty/core/foundation';
+import { DAY_MS, type Instant, addLocalDays, ianaZone, instant, localDate, localDateOf, localTime, resolveLocal, startOfLocalDay, zone } from '@realty/core/foundation';
 import { taskDeadline } from '@realty/core/priority';
 import { withTenantTx } from '@realty/db';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -28,7 +28,8 @@ let referral: { id: string; token: string };
 let inbox: string;
 const FR = ['assistant.first_response', 'comms.dispatch'];
 
-const remind = (tenantId = w.tenantId) => withTenantTx(systemActor(tenantId, 'worker'), (tx, now) => remindReferralUpdates(tx, now as Instant), { db: h.database });
+/** One run of the job for a team. `now` is the run's own instant (the transaction's clock, the one the job was given). */
+const remind = (tenantId = w.tenantId) => withTenantTx(systemActor(tenantId, 'worker'), async (tx, now) => ({ now, ...(await remindReferralUpdates(tx, now)) }), { db: h.database });
 
 interface TaskRow {
   id: string;
@@ -220,6 +221,49 @@ describe('R-LSRC-11 the day-five referral update reminder', () => {
       expect(deadline).toBeGreaterThan(now + 60_000);
       expect(localDateOf(instant(deadline - 1), z)).toBe(due);
     }
+  });
+
+  it('R-LSRC-11 E1269: a team whose stored time zone is one Postgres accepts and the JavaScript runtime does not (an abbreviation, a POSIX form, written outside the API) still gets its reminder: all-day in UTC, due the next UTC calendar day; the job still writes only the task, and a team with a zone of its own keeps it', async () => {
+    const team = await leadsWorld(h, { agents: 1 });
+    const src = await call<{ source: { id: string }; ingestToken: string }>(team.owner, 'POST', '/lead-sources', { name: 'Odd zone referrals', kind: 'referral' });
+    expect(src.status).toBe(201);
+    // both leads arrive and are accepted while the team's zone is still an ordinary one
+    const leads: { contactId: string; inquiryId: string; ownerId: string }[] = [];
+    for (const fullName of ['Ona Brandt', 'Pim Calder']) {
+      const a = await arrive(src.body.ingestToken, { fullName });
+      leads.push({ contactId: a.contactId, inquiryId: a.inquiryId, ownerId: (await accept(a.contactId, team.agents)).userId });
+    }
+    const utc = zone('UTC');
+    for (const [i, stored] of ['AKST', '<+03>-3'].entries()) {
+      const lead = leads[i]!;
+      await arrivedAgo(lead.inquiryId, DAY_5);
+      // fixture: a plain UPDATE on the superuser pool, as a script outside the API would write it. The table's zone
+      // trigger (tenant_settings_guard) runs and lets the value through, because Postgres itself can use it
+      await h.su.query('UPDATE tenant_settings SET default_timezone = $2 WHERE tenant_id = $1', [team.tenantId, stored]);
+      expect((await h.su.query('SELECT default_timezone AS z, (now() AT TIME ZONE default_timezone) IS NOT NULL AS usable FROM tenant_settings WHERE tenant_id = $1', [team.tenantId])).rows).toEqual([{ z: stored, usable: true }]);
+      // ... and the JavaScript runtime cannot
+      expect(ianaZone(stored)).toBeNull();
+
+      const before = await sideEffects(team.tenantId);
+      const run = await remind(team.tenantId);
+      expect([stored, run.opened]).toEqual([stored, 1]);
+      const tasks = await tasksOf(lead.contactId);
+      expect(tasks).toHaveLength(1);
+      expect(tasks[0]).toMatchObject({ id: referralUpdateTaskId(lead.inquiryId), status: 'open', title: 'Update this referral', assignee_user_id: lead.ownerId, due_all_day: true, due_tz: 'UTC' });
+      // due the UTC calendar day after the run's own instant (nothing here reads the wall clock)
+      expect(tasks[0]!.due_at!.getTime()).toBe(referralTaskDueAt(run.now, utc));
+      expect(localDateOf(instant(tasks[0]!.due_at!.getTime()), utc)).toBe(new Date(Math.floor(run.now / DAY_MS) * DAY_MS + DAY_MS).toISOString().slice(0, 10));
+      // the job wrote the task and nothing else
+      expect(await sideEffects(team.tenantId)).toEqual(before);
+    }
+
+    // a team whose zone the runtime knows is not moved to UTC by any of this: its task carries its own zone
+    const own = await referralLead({ fullName: 'Quin Darrow' });
+    await arrivedAgo(own.inquiryId, DAY_5);
+    await remind();
+    const ownZone = (await h.su.query<{ z: string }>('SELECT default_timezone AS z FROM tenant_settings WHERE tenant_id = $1', [w.tenantId])).rows[0]!.z;
+    expect(ianaZone(ownZone)).not.toBeNull();
+    expect((await tasksOf(own.contactId)).map((t) => [t.due_all_day, t.due_tz])).toEqual([[true, ownZone]]);
   });
 
   it('R-LSRC-11 E1270: a human update since the referral arrived means no task: a person\'s note, a logged call, a person\'s text, a person\'s call, or the lead\'s own call that a person answered', async () => {

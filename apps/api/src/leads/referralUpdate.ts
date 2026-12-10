@@ -9,8 +9,9 @@
 // Once an hour, per team: a person with an active owner whose NEWEST referral inquiry arrived at least five days ago
 // (and no more than REFERRAL_LOOK_BACK_DAYS before that), with no human update since it arrived, gets ONE open task
 // for their owner: an all-day task due on the team-local calendar day AFTER the day of the run (the team's zone is
-// tenant_settings.default_timezone, stored on the task as for every all-day task), so the owner always has at least
-// one whole day and is never past due on a task the system has just made. A human update is a member's note, a logged activity, a person's text, email or chat
+// tenant_settings.default_timezone, stored on the task as for every all-day task; UTC when the stored zone is one
+// this runtime does not know), so the owner always has at least one whole day and is never past due on a task the
+// system has just made. A human update is a member's note, a logged activity, a person's text, email or chat
 // reply, a person's call, or the lead's own call that a person answered (repos/referralUpdate.ts). The automated
 // first response and a lead email's system note are never one, and neither is anything else (an appointment, a
 // stage change): the task's words name the three kinds that were checked and claim nothing wider.
@@ -23,7 +24,7 @@
 //     record gets none.
 //   - The job writes the task and nothing else: no message, no draft, no notification and no feed row (the feed
 //     cards a task by itself). It never contacts the client or anyone outside the team.
-import { DAY_MS, type IanaZone, type Instant, localDateOf, localTime, plusMs, resolveLocal, zone } from '@realty/core/foundation';
+import { DAY_MS, type IanaZone, type Instant, ianaZone, localDateOf, localTime, plusMs, resolveLocal, zone } from '@realty/core/foundation';
 import { type Tx, derivedCommandId } from '@realty/db';
 import { jobPayload } from '../worker/payload.js';
 import type { TxJobHandler } from '../worker/types.js';
@@ -76,8 +77,12 @@ export function referralTaskDueAt(now: Instant, z: IanaZone): Instant {
 export async function remindReferralUpdates(tx: Tx, now: Instant, pageSize = PAGE): Promise<{ read: number; opened: number }> {
   const to = new Date(now - REFERRAL_REMIND_AFTER_DAYS * DAY_MS);
   const from = new Date(now - (REFERRAL_REMIND_AFTER_DAYS + REFERRAL_LOOK_BACK_DAYS) * DAY_MS);
-  const dueTz = await repo.teamTimezone(tx);
-  const dueAt = new Date(referralTaskDueAt(now, zone(dueTz)));
+  // A zone written outside the API can be one Postgres accepts and this runtime does not (an abbreviation, a POSIX
+  // form). The team still gets its reminders: the task is then all-day in UTC, as isa/seller/watch.ts falls back
+  const stored = await repo.teamTimezone(tx);
+  const known = ianaZone(stored);
+  const dueTz = known === null ? 'UTC' : stored;
+  const dueAt = new Date(referralTaskDueAt(now, known ?? zone('UTC')));
   let read = 0;
   let opened = 0;
   let after: repo.DueReferralCursor | null = null;
