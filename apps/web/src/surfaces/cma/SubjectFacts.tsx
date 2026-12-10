@@ -122,7 +122,7 @@ export function SubjectFacts({ view, busy, error, onSave }: { view: CmaView; bus
       {view.subject.sizeSentence ? <p className="text-[14px] text-ink-muted">{view.subject.sizeSentence}</p> : null}
       {!editing ? (
         <>
-          <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-[15px]">
+          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-[15px] [overflow-wrap:anywhere]">
             {ORDER.map((k) => {
               const f = facts[k] as Fact<unknown>;
               return (
