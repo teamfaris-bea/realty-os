@@ -13,7 +13,7 @@ import { type JourneyStack, startJourneyStack } from '../journeys/stack.js';
 export const AXE_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
 
 const IMPORTS = String.raw`
-import { isaWorld, isaLead, runIsa, closedZone, openZone } from './src/isa/testing.ts';
+import { isaWorld, isaLead, runIsa, closedZone, openZone, grantInitiated } from './src/isa/testing.ts';
 import { slaSweepInTx } from './src/isa/handoff.ts';
 import { withTenantTx } from '@realty/db';
 import { systemActor } from './src/worker/systemActor.ts';
@@ -30,10 +30,12 @@ const ROUTES = String.raw`
     if (b.switchOff) must(await call(w.owner, 'PUT', '/admin/ai-isa', { enabled: false, dailyCap: 100 }), 'switch off');
     return { tenantId: w.tenantId, versionId: w.versionId, owner: who(w.owner), agents: w.agents.map(who), lead: w.teamLead ? who(w.teamLead) : null, mainNumber: w.mainNumber };
   },
-  /** { as='i.agent0', zone?, closed?, firstTouchPending? } an owned lead with an explicit zone */
+  /** { as='i.agent0', zone?, closed?, firstTouchPending?, consent? } an owned lead with an explicit zone; consent: the
+   *  person's own-form grant for an initiated message is on file (without it a start writes nothing: R-ISA-9) */
   async '/isa-lead'(b) {
     const zone = b.closed ? closedZone() : (b.zone ?? openZone());
     const l = await isaLead(h, client(b.as ?? 'i.agent0'), { zone });
+    if (b.consent) await grantInitiated(h, world('i').tenantId, l);
     if (b.firstTouchPending) await h.su.query("SET session_replication_role = replica; UPDATE contacts SET first_touch_at = NULL, release_due_at = now() + interval '1 hour' WHERE id = '" + l.id + "'; SET session_replication_role = origin");
     const n = await h.su.query('SELECT display_name FROM contacts WHERE id = $1', [l.id]);
     return { id: l.id, phone: l.phone, email: l.email, name: n.rows[0].display_name, zone };
@@ -80,7 +82,7 @@ export interface IsaLeadInfo {
 }
 
 export const isaWorldOf = (s: JourneyStack, o: { optIn?: boolean; clear?: boolean; switchOff?: boolean } = {}) => s.fixture<IsaWorldInfo>('/isa-world', o);
-export const isaLeadOf = (s: JourneyStack, o: { as?: string; closed?: boolean; firstTouchPending?: boolean } = {}) => s.fixture<IsaLeadInfo>('/isa-lead', o);
+export const isaLeadOf = (s: JourneyStack, o: { as?: string; closed?: boolean; firstTouchPending?: boolean; consent?: boolean } = {}) => s.fixture<IsaLeadInfo>('/isa-lead', o);
 export const runIsa = (s: JourneyStack, rounds = 4) => s.fixture('/isa-run', { rounds });
 
 /** Every axe violation on the page (WCAG 2.2 AA tags). */
