@@ -191,7 +191,8 @@ export async function updateTask(tx: Tx, actor: UserActor, id: string, b: z.infe
     SELECT status, kind, needs_review, due_at, due_all_day, due_tz, assignee_user_id FROM tasks WHERE tenant_id = app.tenant_id() AND id = ${id} FOR UPDATE`.execute(tx);
   const t = r.rows[0];
   if (!t) throw new AppError('NOT_FOUND');
-  if (b.assigneeUserId !== undefined && b.assigneeUserId !== t.assignee_user_id) {
+  // the body accepts an id in either letter case and the stored one is lower case: the same id in upper case is the same member
+  if (b.assigneeUserId !== undefined && b.assigneeUserId.toLowerCase() !== t.assignee_user_id.toLowerCase()) {
     // R-DAY-1: a promise stays with the person who made it. Handing it to anyone else (the caller included) would put
     // "You promised this" and "<member> made it" in the name of someone who did not say it; refused for every role,
     // before the assignment check, and nothing is written. Naming the current assignee again is not a change.
