@@ -113,6 +113,9 @@ test('an invited agent joins from the email link; the token leaves the address b
   await expect(page.getByText('Agent', { exact: true }).last()).toBeVisible();
   // the same link cannot be used twice
   await page.getByRole('button', { name: 'Sign out' }).click();
+  // wait for the sign-out to finish: a navigation started while its request is still in flight can cancel it, and
+  // the invite page then opens for a signed-in session and never shows the join form
+  await expect(page.getByRole('heading', { level: 1, name: 'Sign in' })).toBeVisible();
   await page.goto(`${stack.webUrl}/invite#token=${token}`);
   await page.getByLabel('Your name').fill('Someone Else');
   await page.getByLabel('Password').fill('another long password here');
