@@ -1,9 +1,24 @@
 // The lists' deadline is core's (R-DAY-4): what "overdue" and the shown date are for timed and all-day tasks.
 import { describe, expect, it } from 'vitest';
+import { ianaZone, instant } from '@realty/core/foundation';
+import { taskDeadline } from '@realty/core/priority';
 import { allDayWindow, formatDueDay, taskDueText, taskOverdue } from './taskDue.js';
 
 describe('task due (R-DAY-4)', () => {
   const allDay = { dueAt: '2026-11-21T08:00:00.000Z', dueAllDay: true, dueTz: 'America/Los_Angeles' };
+
+  it('R-DAY-4: the end of an all-day task’s day is core’s taskDeadline, for every hour of a year’s clock changes, in zones behind and ahead of UTC, and with no zone', () => {
+    const zones = ['America/Los_Angeles', 'America/New_York', 'Europe/London', 'Asia/Kolkata', 'Pacific/Auckland', null, 'Not/AZone'];
+    const days = ['2026-03-07', '2026-03-08', '2026-03-29', '2026-04-05', '2026-09-27', '2026-10-25', '2026-11-01', '2026-12-31'];
+    let compared = 0;
+    for (const dueTz of zones) for (const d of days) for (let h = 0; h < 24; h += 1) {
+      const dueAt = `${d}T${String(h).padStart(2, '0')}:30:00.000Z`;
+      const core = taskDeadline({ dueAt: instant(Date.parse(dueAt)), dueAllDay: true, dueTz: ianaZone(dueTz) });
+      expect(allDayWindow({ dueAt, dueAllDay: true, dueTz })?.end, `${dueAt} ${dueTz}`).toBe(core);
+      compared += 1;
+    }
+    expect(compared).toBe(zones.length * days.length * 24);
+  });
 
   it('R-DAY-4: an all-day task’s day is its local day in the task’s zone, whatever instant of that day is stored', () => {
     const day = { start: Date.parse('2026-11-21T08:00:00.000Z'), end: Date.parse('2026-11-22T08:00:00.000Z') };

@@ -1,5 +1,5 @@
 // A real API and Vite for the contact task sheet, the pipeline board and the promises screen.
-// Synthetic people only. The superuser is used to rename the second agent so the assignee list is unambiguous.
+// Synthetic people only. The superuser is used to rename the members so the assignee list is unambiguous.
 import { type ChildProcess, spawn } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -26,9 +26,12 @@ const must = (r, what) => { if (r.status >= 300) throw new Error(what + ': ' + r
 const body = (req) => new Promise((ok) => { let s = ''; req.on('data', (c) => (s += c)); req.on('end', () => ok(s ? JSON.parse(s) : {})); });
 const routes = {
   async '/world'() {
-    w = await leadsWorld(h, { agents: 2, teamLead: true, rule: false, push: false });
+    // the two agents are on the lead's team; the third member (others[0]) is an agent on no team
+    w = await leadsWorld(h, { agents: 2, teamLead: true, rule: false, push: false, others: ['agent'] });
     agent = w.agents[0];
     other = w.agents[1];
+    const outside = w.others[0];
+    await h.su.query('UPDATE users SET display_name = $2 WHERE id = $1', [outside.userId, 'Jordan Reyes']);
     await h.su.query('UPDATE users SET display_name = $2 WHERE id = $1', [agent.userId, 'Avery Brooks']);
     await h.su.query('UPDATE users SET display_name = $2 WHERE id = $1', [other.userId, 'Blake Chen']);
     await h.su.query('UPDATE users SET display_name = $2 WHERE id = $1', [w.teamLead.userId, 'Taylor Morgan']);
@@ -37,6 +40,7 @@ const routes = {
       password: TEST_PASSWORD,
       userId: agent.userId,
       other: { userId: other.userId, name: 'Blake Chen' },
+      outside: { userId: outside.userId, name: 'Jordan Reyes' },
       lead: { email: w.teamLead.email, password: TEST_PASSWORD },
     };
   },
@@ -78,6 +82,8 @@ export interface DayWorld {
   password: string;
   userId: string;
   other: { userId: string; name: string };
+  /** An active agent who is on no team: the Team Lead may not assign to them. */
+  outside: { userId: string; name: string };
   lead: { email: string; password: string };
 }
 

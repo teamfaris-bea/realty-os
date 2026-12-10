@@ -6,7 +6,8 @@
 //                            promise only for oneself, R-DAY-1); `id` makes a retry the same
 //                            task (R-STG-6)                                                      self (RLS)
 //   GET   /tasks/:id         one task, with the evidence of an assistant-made promise          self (RLS)
-//   PATCH /tasks/:id         edit / complete / cancel / reassign                                self (RLS)
+//   PATCH /tasks/:id         edit / complete / cancel / reassign (never a promise, R-DAY-1;
+//                            the kind is not editable)                                          self (RLS)
 //
 // Visibility is the tasks policy (tenant-wide, assignee, contact detail visible, or deal visible). A task
 // about a contact, deal or listing the caller cannot see is refused as NOT_FOUND before the insert, so a
@@ -17,7 +18,9 @@
 // R-DAY-1: a promise is what a person told someone themselves. One typed in here is recorded for the
 // caller only: `kind: 'promise'` with another assignee is 422 PROMISE_FOR_SELF_ONLY for every role, before
 // the assignment check. An assistant-made promise does not come through this route (the call pipeline and
-// the voice handback insert their own rows, with the evidence).
+// the voice handback insert their own rows, with the evidence). An edit keeps that true: PATCH refuses any
+// change of a promise's assignee with the same code, whoever asks and whoever recorded it, and its body has
+// no `kind`, so no other task can be turned into a promise.
 //
 // A task about a person is also one line on that person's timeline (the tasks branch of the
 // `contact_timeline` view, migration 0124, R-DAY-6): at created_at while open or canceled, at completed_at
@@ -188,7 +191,13 @@ export async function updateTask(tx: Tx, actor: UserActor, id: string, b: z.infe
     SELECT status, kind, needs_review, due_at, due_all_day, due_tz, assignee_user_id FROM tasks WHERE tenant_id = app.tenant_id() AND id = ${id} FOR UPDATE`.execute(tx);
   const t = r.rows[0];
   if (!t) throw new AppError('NOT_FOUND');
-  if (b.assigneeUserId !== undefined && b.assigneeUserId !== t.assignee_user_id) await assertAssignable(tx, actor, b.assigneeUserId);
+  if (b.assigneeUserId !== undefined && b.assigneeUserId !== t.assignee_user_id) {
+    // R-DAY-1: a promise stays with the person who made it. Handing it to anyone else (the caller included) would put
+    // "You promised this" and "<member> made it" in the name of someone who did not say it; refused for every role,
+    // before the assignment check, and nothing is written. Naming the current assignee again is not a change.
+    if (t.kind === 'promise') throw new AppError('PROMISE_FOR_SELF_ONLY');
+    await assertAssignable(tx, actor, b.assigneeUserId);
+  }
   const allDay = b.dueAllDay ?? t.due_all_day;
   const dueAt = b.dueAt === undefined ? t.due_at : b.dueAt;
   const dueTz = b.dueTz === undefined ? t.due_tz : b.dueTz;

@@ -10,7 +10,8 @@ let w: WorkspaceWorld;
 
 beforeAll(async () => {
   h = await createApiHarness();
-  w = await workspaceWorld(h, { agents: 2, teamLead: true });
+  // the two agents are on the Team Lead's team; others[0] is an agent on no team
+  w = await workspaceWorld(h, { agents: 2, teamLead: true, others: ['agent'] });
 });
 afterAll(async () => {
   await h?.close();
@@ -97,6 +98,11 @@ describe('tasks', () => {
     const tl = await call<{ task: { assigneeUserId: string } }>(w.teamLead!, 'POST', '/tasks', { title: 'From your TL', assigneeUserId: b.userId, contactId: c.id });
     expect(tl.status).toBe(201);
     expect(tl.body.task.assigneeUserId).toBe(b.userId);
+    // a member who is not on the lead's team is refused (the code the web's sheet says as "That person can't be
+    // assigned this task."; e2e/day-screens/day.spec.ts signs in as a lead and reads that sentence)
+    const outside = await call(w.teamLead!, 'POST', '/tasks', { title: 'Not on my team', assigneeUserId: w.others[0]!.userId, contactId: c.id });
+    expect([outside.status, outside.code]).toEqual([422, 'ASSIGNEE_NOT_ELIGIBLE']);
+    expect((await h.su.query("SELECT count(*) AS n FROM tasks WHERE tenant_id = $1 AND title = 'Not on my team'", [w.tenantId])).rows[0].n).toBe('0');
     const own = await call(w.owner, 'POST', '/tasks', { title: 'From the owner', assigneeUserId: a.userId });
     expect(own.status).toBe(201);
     expect((await call(w.owner, 'POST', '/tasks', { title: 'Nobody', assigneeUserId: randomUUID() })).code).toBe('ASSIGNEE_NOT_ELIGIBLE');
@@ -165,6 +171,60 @@ describe('tasks', () => {
     const mine = await call<{ task: { kind: string; assigneeUserId: string } }>(b, 'POST', '/tasks', { title: 'Send Robin the comps', kind: 'promise', contactId: c.id, assigneeUserId: b.userId });
     expect(mine.status).toBe(201);
     expect(mine.body.task).toMatchObject({ kind: 'promise', assigneeUserId: b.userId });
+  });
+
+  it('R-DAY-1 E1247: a promise keeps the person who made it: an edit that names someone else is refused for a Team Lead, the Owner and an agent, and nothing is written', async () => {
+    const [a, b] = w.agents as [(typeof w.agents)[number], (typeof w.agents)[number]];
+    type T = { task: { id: string; kind: string; title: string; assigneeUserId: string } };
+    const stored = async (id: string) => (await h.su.query('SELECT assignee_user_id, title, kind, status, updated_at FROM tasks WHERE tenant_id = $1 AND id = $2', [w.tenantId, id])).rows[0];
+    const promiseOf = async (who: (typeof w.agents)[number], contactId?: string) => {
+      const r = await call<T>(who, 'POST', '/tasks', { title: 'Send the comps', kind: 'promise', ...(contactId ? { contactId } : {}) });
+      expect(r.status).toBe(201);
+      return r.body.task.id;
+    };
+    // a Team Lead records a promise for themselves on their agent's person, then names the agent: the agent's Today
+    // card would say "You promised this" and the team queue "<agent> made it"
+    const robin = await contactOf(b, { firstName: 'Robin' });
+    const leads = await promiseOf(w.teamLead!, robin.id);
+    const before = await stored(leads);
+    const moved = await call(w.teamLead!, 'PATCH', `/tasks/${leads}`, { assigneeUserId: b.userId });
+    expect([moved.status, moved.code]).toEqual([422, 'PROMISE_FOR_SELF_ONLY']);
+    // the refusal is the whole request: the title sent with it is not saved either
+    const both = await call(w.teamLead!, 'PATCH', `/tasks/${leads}`, { title: 'Renamed', assigneeUserId: b.userId });
+    expect([both.status, both.code]).toEqual([422, 'PROMISE_FOR_SELF_ONLY']);
+    expect(await stored(leads)).toEqual(before);
+    // the Owner, on their own promise and on an agent's
+    const owners = await promiseOf(w.owner);
+    const own = await call(w.owner, 'PATCH', `/tasks/${owners}`, { assigneeUserId: a.userId });
+    expect([own.status, own.code]).toEqual([422, 'PROMISE_FOR_SELF_ONLY']);
+    const agents = await promiseOf(b);
+    const taken = await call(w.owner, 'PATCH', `/tasks/${agents}`, { assigneeUserId: a.userId });
+    expect([taken.status, taken.code]).toEqual([422, 'PROMISE_FOR_SELF_ONLY']);
+    const toSelf = await call(w.owner, 'PATCH', `/tasks/${agents}`, { assigneeUserId: w.owner.userId });
+    expect([toSelf.status, toSelf.code]).toEqual([422, 'PROMISE_FOR_SELF_ONLY']);
+    // an agent naming a teammate learns the same thing, not whether that teammate can be assigned to
+    const peer = await call(b, 'PATCH', `/tasks/${agents}`, { assigneeUserId: a.userId });
+    expect([peer.status, peer.code]).toEqual([422, 'PROMISE_FOR_SELF_ONLY']);
+    // a promise the assistant recorded is its assignee's too
+    const c = await contactOf(a);
+    const said = await assistantPromise(c.id, a.userId!, { needsReview: false, dueInMs: 3_600_000 });
+    const given = await call(w.owner, 'PATCH', `/tasks/${said.taskId}`, { assigneeUserId: b.userId });
+    expect([given.status, given.code]).toEqual([422, 'PROMISE_FOR_SELF_ONLY']);
+    for (const [id, who] of [[owners, w.owner.userId], [agents, b.userId], [said.taskId, a.userId]] as const) expect((await stored(id)).assignee_user_id).toBe(who);
+    // naming the current assignee again is not a change, and an edit that names nobody is the edit it was
+    const same = await call<T>(w.owner, 'PATCH', `/tasks/${agents}`, { assigneeUserId: b.userId });
+    expect(same.status).toBe(200);
+    expect(same.body.task).toMatchObject({ kind: 'promise', assigneeUserId: b.userId, title: 'Send the comps' });
+    const renamed = await call<T>(b, 'PATCH', `/tasks/${agents}`, { title: 'Send the comps today' });
+    expect(renamed.status).toBe(200);
+    expect(renamed.body.task).toMatchObject({ kind: 'promise', assigneeUserId: b.userId, title: 'Send the comps today' });
+    // only promises: a follow-up is still the Owner's and the lead's to hand on, by the assignment rule
+    const todo = await call<T>(w.owner, 'POST', '/tasks', { title: 'Check the lockbox', kind: 'todo' });
+    const handed = await call<T>(w.owner, 'PATCH', `/tasks/${todo.body.task.id}`, { assigneeUserId: a.userId });
+    expect(handed.status).toBe(200);
+    expect(handed.body.task).toMatchObject({ kind: 'todo', assigneeUserId: a.userId });
+    const notMine = await call(a, 'PATCH', `/tasks/${todo.body.task.id}`, { assigneeUserId: b.userId });
+    expect([notMine.status, notMine.code]).toEqual([422, 'ASSIGNEE_NOT_ELIGIBLE']);
   });
 });
 

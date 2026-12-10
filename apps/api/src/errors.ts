@@ -464,7 +464,7 @@ export const ERROR_STATUS = {
   PORTAL_TEXT_NOT_PLAIN: 422, // verbatim text with a control character
   PORTAL_DEAL_LOST: 409, // the deal is lost: an invite (or resend) would make a grant the next portal.sync ends at once, and a note about it (b15 review L1)
   // ---- day screens (pull request 23 review; R-DAY-1) ----
-  PROMISE_FOR_SELF_ONLY: 422, // POST /tasks: a promise names someone other than the caller (a person records only the promises they made themselves)
+  PROMISE_FOR_SELF_ONLY: 422, // POST /tasks: a promise names someone other than the caller (a person records only the promises they made themselves); PATCH /tasks/:id: a promise's assignee is changed
   // registry: add new entries above this line
 } as const satisfies Record<string, number>;
 
