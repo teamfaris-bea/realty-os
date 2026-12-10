@@ -94,7 +94,12 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm db:setup
-      - run: pnpm --filter @realty/db test
+      # test/perf.test.ts asserts a wall-clock bound (p95 row-level-security overhead under 5 ms at 250k contacts).
+      # Run beside the other test files on a shared runner it measured 5.09 ms once; alone it has the machine.
+      - name: Database tests (all but the timing benchmark)
+        run: pnpm --filter @realty/db exec vitest run --exclude test/perf.test.ts
+      - name: Database timing benchmark, on its own
+        run: pnpm --filter @realty/db exec vitest run test/perf.test.ts
 
   api:
     name: API tests (shard ${{ matrix.shard }} of 6)
