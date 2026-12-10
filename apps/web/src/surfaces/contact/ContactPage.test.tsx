@@ -292,6 +292,24 @@ describe('Contact: full view', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent("This isn't available. It may have moved, or you may not have access to it.");
   });
 
+  it('R-DAY-4 E1252: on the contact page an all-day promise due today shows its day with no time and is not Overdue; a timed one past its minute is', async () => {
+    const c = fullContact();
+    const d = new Date();
+    const today = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate())).toISOString();
+    const base = { kind: 'promise', notes: null, status: 'open', completedAt: null, assigneeUserId: IDS.me, contact: { id: c.id, name: c.displayName }, dealId: null, listingId: null, createdByKind: 'user', needsReview: false, source: null, createdAt: iso(-86_400_000) };
+    const allDay = { ...base, id: '01900000-0000-7000-8000-0000000ta011', title: 'Drop off the keys', dueAt: today, dueAllDay: true, dueTz: 'UTC' };
+    const timed = { ...base, id: '01900000-0000-7000-8000-0000000ta012', title: 'Send the comps', dueAt: iso(-3_600_000), dueAllDay: false, dueTz: null };
+    const fake = fullFake(c).on(`GET /tasks?contactId=${c.id}&scope=visible&status=open`, { status: 200, body: { tasks: [allDay, timed] } });
+    agentApp(fake, `/contacts/${c.id}`);
+    const keys = (await screen.findByRole('link', { name: 'Promise: Drop off the keys' })).closest('li')!;
+    const day = new Intl.DateTimeFormat('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' }).format(new Date(today));
+    expect(keys).toHaveTextContent(`Promise: Drop off the keys · ${day}`);
+    expect(keys).not.toHaveTextContent('Overdue');
+    expect(keys.textContent).not.toMatch(/\d{1,2}:\d{2}/);
+    const comps = screen.getByRole('link', { name: 'Promise: Send the comps' }).closest('li')!;
+    expect(comps).toHaveTextContent('Promise: Send the comps · Overdue');
+  });
+
   it('adds a promise from the contact page in the sheet, and a task line shows on the timeline', async () => {
     const c = fullContact();
     const at = iso(-600_000);

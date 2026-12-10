@@ -8,9 +8,9 @@ import { Link } from 'react-router-dom';
 import { Button, Card, EmptyState, Notice } from '../../design/index.js';
 import { type ApiError, messageFor, useApi, useSession } from '../../shell/index.js';
 import { AgentSheetsProvider, useAgentSheets } from '../feed/lib/AgentSheets.js';
-import { formatDateTime } from '../feed/lib/format.js';
 import { useMutate, useNow } from '../feed/lib/hooks.js';
 import { AGENT_ERROR_MESSAGES } from '../feed/lib/messages.js';
+import { taskDueText } from '../feed/lib/taskDue.js';
 import type { TaskView } from '../feed/lib/types.js';
 import { LogSheet } from '../notes/LogSheet.js';
 import { useFilterOptions } from '../people/api.js';
@@ -130,7 +130,7 @@ function PromiseRow({ task, overdue }: { task: TaskView; overdue: boolean }) {
         <div className="min-w-0 flex-1">
           <p className="text-[16px] font-medium text-ink">{task.title}</p>
           <p className={`text-[14px] ${overdue ? 'font-medium text-danger' : 'text-ink-muted'}`}>
-            {task.dueAt ? `${overdue ? 'Overdue' : 'Due'} ${formatDateTime(task.dueAt)}` : 'No date'}
+            {task.dueAt ? `${overdue ? 'Overdue' : 'Due'} ${taskDueText(task)}` : 'No date'}
             {task.contact ? (
               <>
                 {' · '}

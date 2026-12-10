@@ -34,6 +34,7 @@ import { useStageGuide } from '../people/stageGuide.js';
 import { TextSheetProvider, useTextSheet } from '../people-edit/TextSheet.js';
 import { AddTaskButton } from './AddTaskSheet.js';
 import { taskTimelineText } from './taskTimeline.js';
+import { taskDueText, taskOverdue } from '../feed/lib/taskDue.js';
 import { MergedAwayNotice, isMergedAway } from './MergedAway.js';
 import { ContactSections } from './sections.js';
 import { useContact } from './useContact.js';
@@ -348,14 +349,15 @@ function ContactTasks({ contactId }: { contactId: string }) {
   return (
     <ul className="flex flex-col gap-1 text-[15px] text-ink">
       {q.data.tasks.map((t) => {
-        const overdue = t.kind === 'promise' && t.dueAt !== null && Date.parse(t.dueAt) < now;
+        // R-DAY-4: core's deadline (an all-day promise is due through the end of its day in the task's zone)
+        const overdue = t.kind === 'promise' && taskOverdue(t, now);
         return (
           <li key={t.id}>
             <Link to={t.kind === 'promise' ? '/promises' : `/tasks#task-${t.id}`} className={`inline-flex min-h-tap items-center hover:underline ${overdue ? 'font-medium text-danger' : ''}`}>
               {t.kind === 'promise' ? 'Promise: ' : ''}
               {t.title}
             </Link>
-            <span className={overdue ? 'text-danger' : 'text-ink-muted'}> · {overdue ? 'Overdue' : t.dueAt ? formatDateTime(t.dueAt) : t.needsReview ? 'needs a date' : 'no date'}</span>
+            <span className={overdue ? 'text-danger' : 'text-ink-muted'}> · {overdue ? 'Overdue' : (taskDueText(t) ?? (t.needsReview ? 'needs a date' : 'no date'))}</span>
           </li>
         );
       })}

@@ -78,6 +78,19 @@ describe('Promises', () => {
     expect(fake.callsTo(`PATCH /tasks/${IDS.task}`)[0]!.body).toEqual({ status: 'done' });
   });
 
+  it('R-DAY-4 E1252: an all-day promise due today is under Today as a day with no time, never Overdue from 00:00', async () => {
+    const d = new Date();
+    const today = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate())).toISOString();
+    mount([task({ title: 'Drop off the keys', dueAt: today, dueAllDay: true, dueTz: 'UTC' })]);
+    await screen.findByText('Drop off the keys');
+    expect(screen.queryByRole('heading', { level: 2, name: 'Overdue' })).toBeNull();
+    const row = screen.getByRole('heading', { level: 2, name: 'Today' }).closest('section')!;
+    expect(within(row).getByText('Drop off the keys')).toBeInTheDocument();
+    const due = within(row).getByText(/^Due /);
+    expect(due.textContent).toMatch(new RegExp(`^Due ${new Intl.DateTimeFormat('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' }).format(new Date(today))}`));
+    expect(due.textContent).not.toMatch(/\d{1,2}:\d{2}/);
+  });
+
   it('R-DAY-3 E1251: Log a call opens the Log sheet for that person; the tap posts nothing, the outcome is asked, and a retry after a lost answer is the same note', async () => {
     const { fake, notes } = mount([task({})], { loseLog: (n) => n === 1 });
     const u = userEvent.setup();
