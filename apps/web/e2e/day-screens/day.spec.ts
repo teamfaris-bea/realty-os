@@ -107,8 +107,12 @@ test('the pipeline board shows stage counts, filters by agent, and a move writes
     await page.getByRole('button', { name: 'Move Sam Lee' }).click();
   }
   const dialog = page.getByRole('dialog', { name: 'Move Sam Lee' });
-  await dialog.getByRole('button', { name: /^Connected/ }).click();
-  await expect(page.getByTestId('people-toast').getByText('Stage: Connected')).toBeVisible();
+  // R-DAY-2: choosing a stage changes nothing; its preview shows, and the button named for the change makes it
+  await dialog.getByRole('radio', { name: /^Connected/ }).click();
+  await expect(dialog.getByTestId('stage-preview')).toBeVisible();
+  await shot(page, 'pipeline-move');
+  await dialog.getByRole('button', { name: 'Change to Connected' }).click();
+  await expect(page.getByTestId('people-toast').getByText(/^Stage: Connected/)).toBeVisible();
   await page.getByLabel('Agent').selectOption({ label: 'Blake Chen' });
   await expect(page.getByRole('link', { name: 'Sam Lee' })).toHaveCount(0);
 });

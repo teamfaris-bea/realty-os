@@ -1,19 +1,35 @@
 // Stage pipeline: the eight fixed contact stages as columns. Drag a card on desktop, or tap Move
 // (the phone has no drag: a stage switcher and a list). Counts and the cards are the people the
-// viewer can see (RLS). A saved smart list and an agent narrow both. A stage change goes through
-// POST /contacts/:id/stage, with Undo. A drop reads that person's locked stages first and never
-// posts onto one. Scrolling a column loads the next page of people.
+// viewer can see (RLS). A saved smart list and an agent narrow both. Scrolling a column loads the
+// next page of people.
+//
+// A stage changes here the way it does on the person's page (R-DAY-2; R-STG-3, R-STG-5), with the same
+// hook and components:
+//   - Move opens the stages; choosing one shows what entering it will do, from the server's preview
+//     (GET /contacts/:id/stage/preview through StagePreviewBlock: "Will start: <plan> …", "Keeps running:
+//     <plan>" with Stop), and ONE button named for its effect ("Change to Connected") makes the change.
+//     The button waits for the preview, and is not offered for a stage the preview refuses or a preview
+//     that could not be read.
+//   - A drop never posts. It opens that same confirm step with the dropped-on stage chosen; a locked
+//     stage is shown locked, with why, and is not chosen.
+//   - The change is useStageChange's: the toast says the stage and, in the server's own sentence, what the
+//     entry started or why not, with Undo; an undo says a plan that keeps running is still running and
+//     offers Stop when the server says this viewer may stop it.
 import { type InfiniteData, useQuery, useQueryClient } from '@tanstack/react-query';
-import { type ReactNode, type UIEvent, useEffect, useId, useRef, useState } from 'react';
+import { type ReactNode, type UIEvent, useCallback, useEffect, useId, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Button, Dialog, EmptyState, Notice } from '../../design/index.js';
-import { ApiError, messageFor, useApi } from '../../shell/index.js';
+import { type ApiError, messageFor, useApi } from '../../shell/index.js';
 import { intentLabel } from '../feed/lib/format.js';
 import { AgentSheetsProvider } from '../feed/lib/AgentSheets.js';
-import { PEOPLE_ERROR_MESSAGES } from '../people-edit/api.js';
-import { useIsDesktop, useToast } from '../people-edit/hooks.js';
-import { LOCKED_FOR_NOW, type StageResponse } from '../people-edit/stageFlow.js';
+import { PEOPLE_ERROR_MESSAGES, detailsKey } from '../people-edit/api.js';
+import { useIsDesktop } from '../people-edit/hooks.js';
+import { StageRow } from '../people-edit/StageChoices.js';
+import { NeverNote, StagePreviewBlock } from '../people-edit/StagePreview.js';
+import { LOCKED_FOR_NOW, effectLabel, useStagePreview } from '../people-edit/stageFlow.js';
+import { useStageChange } from '../people-edit/useStageChange.js';
 import { type PeoplePage, type PersonView, type SmartListView, useFilterOptions, usePeople, useSmartLists, useStageGuide } from '../people/api.js';
+import type { StageGuideRow } from '../people/stageGuide.js';
 import { boardDefinition, countLabel, stageDefinition } from './board.js';
 
 interface StageCount {
@@ -30,10 +46,18 @@ export default function PipelinePage() {
   );
 }
 
+/** The person whose Move step is open, and the stage chosen in it (null: none yet). */
+interface Moving {
+  person: PersonView;
+  to: string | null;
+}
+
+/** Said in Move when the preview of the chosen stage could not be read: the change is not offered without it (R-DAY-2). */
+export const BOARD_PREVIEW_FAILED = "We couldn't check what this change would start, so it is not offered yet. Nothing was changed.";
+
 function Pipeline() {
   const api = useApi();
   const qc = useQueryClient();
-  const toast = useToast();
   const desktop = useIsDesktop();
   const [params, setParams] = useSearchParams();
   const agent = params.get('agent');
@@ -54,36 +78,15 @@ function Pipeline() {
       return api.get(`/people/stage-counts${s ? `?${s}` : ''}`, { signal });
     },
   });
-  const [moveError, setMoveError] = useState<string | null>(null);
-  const [moving, setMoving] = useState<PersonView | null>(null);
-  const drag = useRef<{ id: string; from: string; locked: Promise<ReadonlySet<string>> } | null>(null);
+  const [moving, setMoving] = useState<Moving | null>(null);
+  const drag = useRef<PersonView | null>(null);
 
-  const beginDrag = (id: string, from: string) => {
-    drag.current = {
-      id,
-      from,
-      locked: api.get<{ details: { stage: { locked: string[] } } }>(`/contacts/${id}/details`).then((d) => new Set(d.details.stage.locked)),
-    };
-  };
-
-  /** A drop applies the locked set before any write. A locked stage is explained and not posted. */
-  const dropOn = async (stage: string) => {
-    const d = drag.current;
+  /** R-DAY-2: a drop changes nothing. It opens Move for that person with the dropped-on stage chosen. */
+  const dropOn = (stage: string) => {
+    const person = drag.current;
     drag.current = null;
-    if (!d || d.from === stage) return;
-    let locked: ReadonlySet<string>;
-    try {
-      locked = await d.locked;
-    } catch (e) {
-      const err = e instanceof ApiError ? e : new ApiError('INTERNAL_ERROR', 0);
-      setMoveError(messageFor(err, PEOPLE_ERROR_MESSAGES));
-      return;
-    }
-    if (locked.has(stage)) {
-      setMoveError(PEOPLE_ERROR_MESSAGES.STAGE_NEEDS_CONTACT ?? LOCKED_FOR_NOW);
-      return;
-    }
-    await move(d.id, stage, d.from);
+    if (!person || person.stage === stage) return;
+    setMoving({ person, to: stage });
   };
 
   const setParam = (key: string, value: string | null) => {
@@ -93,38 +96,13 @@ function Pipeline() {
     setParams(next, { replace: true });
   };
 
-  const move = async (id: string, to: string, from: string) => {
-    if (to === from) return;
-    setMoveError(null);
-    try {
-      const data = await api.post<StageResponse>(`/contacts/${id}/stage`, { stage: to });
-      await qc.invalidateQueries({ queryKey: ['people'] });
-      await qc.invalidateQueries({ queryKey: ['timeline', id] });
-      const eventId = data.eventId ?? null;
-      toast({
-        text: `Stage: ${data.stage.label}`,
-        ...(eventId ? { undo: () => void undo(id, from, eventId, labelOf(from)) } : {}),
-      });
-      setMoving(null);
-    } catch (e) {
-      const err = e instanceof ApiError ? e : new ApiError('INTERNAL_ERROR', 0);
-      setMoveError(messageFor(err, PEOPLE_ERROR_MESSAGES));
-    }
-  };
-
-  const undo = async (id: string, to: string, eventId: string, label: string) => {
-    try {
-      await api.post<StageResponse>(`/contacts/${id}/stage`, { stage: to, undoOf: eventId });
-      await qc.invalidateQueries({ queryKey: ['people'] });
-      await qc.invalidateQueries({ queryKey: ['timeline', id] });
-      toast({ text: `Stage back to ${label}.` });
-    } catch (e) {
-      const err = e instanceof ApiError ? e : new ApiError('INTERNAL_ERROR', 0);
-      toast({ text: messageFor(err, PEOPLE_ERROR_MESSAGES) });
-    }
-  };
+  /** After a change or an undo the stage route answered: the columns, the counts and that person are read again. */
+  const refresh = useCallback(() => {
+    void qc.invalidateQueries({ queryKey: ['people'] });
+  }, [qc]);
 
   const countOf = (key: string) => counts.data?.counts.find((c) => c.stage === key);
+  const openMove = (person: PersonView) => setMoving({ person, to: null });
 
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-4">
@@ -138,19 +116,19 @@ function Pipeline() {
         onList={(id) => setParam('list', id)}
       />
       {counts.isError ? <Notice tone="error">{messageFor(counts.error, PEOPLE_ERROR_MESSAGES)}</Notice> : null}
-      {moveError ? <Notice tone="error">{moveError}</Notice> : null}
       {desktop ? (
         <div tabIndex={0} role="region" aria-label="Stages" className="flex gap-3 overflow-x-auto pb-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent">
           {stages.map((s) => (
             <Column
               key={s.key}
-              stage={s.key}
               label={s.label}
               count={countOf(s.key)}
               definition={stageDefinition(board, s.key)}
-              onDragPerson={beginDrag}
-              onDrop={() => void dropOn(s.key)}
-              onOpenMove={setMoving}
+              onDragPerson={(p) => {
+                drag.current = p;
+              }}
+              onDrop={() => dropOn(s.key)}
+              onOpenMove={openMove}
             />
           ))}
         </div>
@@ -161,10 +139,21 @@ function Pipeline() {
           countOf={countOf}
           definition={stageDefinition(board, stages.some((s) => s.key === phoneStage) ? phoneStage : 'new')}
           onSelect={(key) => setParam('stage', key)}
-          onOpenMove={setMoving}
+          onOpenMove={openMove}
         />
       )}
-      {moving ? <MoveDialog person={moving} labelOf={labelOf} onClose={() => setMoving(null)} onPick={(to) => void move(moving.id, to, moving.stage)} /> : null}
+      {moving ? (
+        <MoveDialog
+          key={moving.person.id}
+          person={moving.person}
+          to={moving.to}
+          stages={stages}
+          labelOf={labelOf}
+          onChoose={(to) => setMoving((m) => (m ? { ...m, to } : m))}
+          onClose={() => setMoving(null)}
+          onChanged={refresh}
+        />
+      ) : null}
     </div>
   );
 }
@@ -222,7 +211,6 @@ function ListChip({ pressed, onClick, children }: { pressed: boolean; onClick: (
 }
 
 function Column({
-  stage,
   label,
   count,
   definition,
@@ -230,11 +218,10 @@ function Column({
   onDrop,
   onOpenMove,
 }: {
-  stage: string;
   label: string;
   count: StageCount | undefined;
   definition: ReturnType<typeof stageDefinition>;
-  onDragPerson: (id: string, from: string) => void;
+  onDragPerson: (p: PersonView) => void;
   onDrop: () => void;
   onOpenMove: (p: PersonView) => void;
 }) {
@@ -255,7 +242,7 @@ function Column({
         <span className="min-w-0 [overflow-wrap:anywhere]">{label}</span>
         <span className="text-[13px] font-medium text-ink-muted">{n}</span>
       </h2>
-      <StagePeople definition={definition} label={label} stage={stage} draggable onDragPerson={onDragPerson} onOpenMove={onOpenMove} />
+      <StagePeople definition={definition} label={label} draggable onDragPerson={onDragPerson} onOpenMove={onOpenMove} />
     </section>
   );
 }
@@ -291,7 +278,7 @@ function PhoneBoard({
           );
         })}
       </div>
-      <StagePeople definition={definition} label={current?.label ?? 'Stage'} stage={current?.key ?? selected} pageScroll empty={<EmptyState icon="people" title="No one in this stage" />} onOpenMove={onOpenMove} />
+      <StagePeople definition={definition} label={current?.label ?? 'Stage'} pageScroll empty={<EmptyState icon="people" title="No one in this stage" />} onOpenMove={onOpenMove} />
     </div>
   );
 }
@@ -304,7 +291,6 @@ function nearEnd(el: { scrollHeight: number; scrollTop: number; clientHeight: nu
 function StagePeople({
   definition,
   label,
-  stage,
   draggable = false,
   pageScroll = false,
   empty,
@@ -313,12 +299,11 @@ function StagePeople({
 }: {
   definition: ReturnType<typeof stageDefinition>;
   label: string;
-  stage: string;
   draggable?: boolean;
   /** Phone: the page scrolls, so the list stays in normal flow and clears the tab bar. */
   pageScroll?: boolean;
   empty?: ReactNode;
-  onDragPerson?: (id: string, from: string) => void;
+  onDragPerson?: (p: PersonView) => void;
   onOpenMove: (p: PersonView) => void;
 }) {
   const q = usePeople({ kind: 'definition', definition, label });
@@ -348,7 +333,7 @@ function StagePeople({
       <ul aria-label={`People in ${label}`} className={pageScroll ? 'flex flex-col gap-2' : 'flex max-h-[70vh] flex-col gap-2 overflow-y-auto'} onScroll={onScroll}>
         {people.map((p) => (
           <li key={p.id}>
-            <PersonCard person={p} draggable={draggable} onDragStart={onDragPerson ? () => onDragPerson(p.id, stage) : undefined} onMove={() => onOpenMove(p)} />
+            <PersonCard person={p} draggable={draggable} onDragStart={onDragPerson ? () => onDragPerson(p) : undefined} onMove={() => onOpenMove(p)} />
           </li>
         ))}
       </ul>
@@ -377,43 +362,103 @@ function PersonCard({ person, draggable = false, onDragStart, onMove }: { person
   );
 }
 
-function MoveDialog({ person, labelOf, onClose, onPick }: { person: PersonView; labelOf: (key: string) => string; onClose: () => void; onPick: (stage: string) => void }) {
+/**
+ * The confirm step of every stage change on the board (R-DAY-2). The stages are a set of choices; the chosen one's
+ * preview is under them, and the one primary button is named for its effect and described by the preview's line.
+ * `to` is the chosen stage: none after Move, the dropped-on stage after a drop. A stage the person's details list
+ * as locked is shown locked and is never the chosen one; the preview is asked for only once that is known.
+ */
+function MoveDialog({
+  person,
+  to,
+  stages,
+  labelOf,
+  onChoose,
+  onClose,
+  onChanged,
+}: {
+  person: PersonView;
+  to: string | null;
+  stages: readonly StageGuideRow[];
+  labelOf: (key: string) => string;
+  onChoose: (stage: string) => void;
+  onClose: () => void;
+  onChanged: () => void;
+}) {
   const api = useApi();
   const why = useId();
+  const effectId = useId();
   const q = useQuery<{ details: { stage: { locked: string[] } } }, ApiError>({
-    queryKey: ['people', 'details', person.id],
+    queryKey: detailsKey(person.id),
     queryFn: ({ signal }) => api.get(`/contacts/${person.id}/details`, { signal }),
   });
-  const { stages } = useStageGuide();
   const locked = new Set(q.data?.details.stage.locked ?? []);
+  const chosen = to !== null && to !== person.stage && !q.isPending && !locked.has(to) ? to : null;
+  const preview = useStagePreview(person.id, chosen);
+  const act = useStageChange(person.id, labelOf, { after: onChanged });
+  // the change is offered only for a stage whose preview is on the screen and does not refuse it
+  const ready = chosen !== null && preview.data !== undefined && preview.data.allowed;
+  const confirm = async () => {
+    if (chosen === null || !ready) return;
+    const r = await act.change(chosen, { from: person.stage });
+    if (r.ok) onClose();
+  };
   return (
-    <Dialog title={`Move ${person.displayName}`} onClose={onClose} footer={<Button variant="secondary" block onClick={onClose}>Cancel</Button>}>
+    <Dialog
+      title={`Move ${person.displayName}`}
+      onClose={onClose}
+      footer={
+        <div className="flex flex-col gap-2">
+          {act.error ? <Notice tone="error">{act.error}</Notice> : null}
+          <Button block pending={act.pending} disabled={!ready} aria-describedby={chosen ? effectId : undefined} onClick={() => void confirm()}>
+            {chosen ? effectLabel(chosen, person.stage, labelOf) : 'Choose a stage'}
+          </Button>
+          <Button variant="secondary" block onClick={onClose}>
+            Cancel
+          </Button>
+        </div>
+      }
+    >
       <p className="mb-2 text-[14px] text-ink-muted">Now in {labelOf(person.stage)}.</p>
+      {q.isError ? <Notice tone="error">{messageFor(q.error, PEOPLE_ERROR_MESSAGES)}</Notice> : null}
       {locked.size > 0 ? (
         <p id={why} className="mb-3 rounded-xl bg-warn-soft px-3 py-2 text-[15px] text-ink">
           {PEOPLE_ERROR_MESSAGES.STAGE_NEEDS_CONTACT ?? LOCKED_FOR_NOW}
         </p>
       ) : null}
-      <ul className="flex flex-col gap-1" aria-label="Stages">
+      <div role="radiogroup" aria-label="Stages" className="flex flex-col gap-1">
         {stages.map((s) => {
-          const isLocked = locked.has(s.key);
           const current = s.key === person.stage;
           return (
-            <li key={s.key}>
-              <button
-                type="button"
-                disabled={isLocked || current || q.isPending}
-                aria-describedby={isLocked ? why : undefined}
-                onClick={() => onPick(s.key)}
-                className="flex min-h-tap w-full items-center justify-between rounded-xl border border-line bg-surface px-3 text-left text-[16px] font-medium text-ink disabled:opacity-60"
-              >
-                <span>{s.label}</span>
-                <span className="text-[13px] font-normal text-ink-muted">{current ? 'Current' : isLocked ? 'Locked' : ''}</span>
-              </button>
-            </li>
+            <StageRow
+              key={s.key}
+              mode="select"
+              compact
+              brief={current}
+              stage={s}
+              badge={current ? 'Current' : undefined}
+              locked={!current && locked.has(s.key)}
+              lockedBy={why}
+              selected={chosen === s.key}
+              disabled={current || q.isPending || act.pending}
+              onPick={() => onChoose(s.key)}
+            />
           );
         })}
-      </ul>
+      </div>
+      <div className="mt-3 flex flex-col gap-2">
+        {chosen === null ? null : preview.isError ? (
+          <div className="flex flex-col gap-2 rounded-xl bg-surface-2 px-3 py-2 text-[15px] text-ink">
+            <p id={effectId}>{BOARD_PREVIEW_FAILED}</p>
+            <Button variant="secondary" className="self-start" pending={preview.isFetching} onClick={() => void preview.refetch()}>
+              Try again
+            </Button>
+          </div>
+        ) : (
+          <StagePreviewBlock contactId={person.id} to={chosen} effectId={effectId} />
+        )}
+        <NeverNote />
+      </div>
     </Dialog>
   );
 }

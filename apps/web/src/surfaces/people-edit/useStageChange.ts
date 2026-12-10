@@ -8,7 +8,7 @@
 //   "Stage back to Trying to reach. Buyer plan is still paused; undo does not resume or stop it."   (E782)
 //   "Stopped Buyer plan."                                                    only after the stop route answered
 // A refusal says nothing was undone, or that the plan was not stopped, with the server's reason.
-import { useCallback } from 'react';
+import { useCallback, useRef } from 'react';
 import { type ActionResult, usePersonAction, useToast } from './hooks.js';
 import { hasNextPanel, showNextPanel } from './NextPanel.js';
 import { type EnrollmentChange, type StageResponse, UNDO_REFUSED, automationWords, joinWords, stoppedWords, undoneText } from './stageFlow.js';
@@ -19,10 +19,17 @@ export const UNDO_STAGE = 'Undo stage change';
 /** The stage toast's way to the page's "What happens next" panel. */
 export const SEE_NEXT = 'See what happens next';
 
-export function useStageChange(contactId: string, labelOf: (key: string) => string) {
+/**
+ * `after` (R-DAY-2, the pipeline board): called once the stage route has answered a change or an undo, so a screen
+ * that shows more than this one person (the board's columns and counts) reads them again. The person's own queries
+ * are refreshed by the action itself.
+ */
+export function useStageChange(contactId: string, labelOf: (key: string) => string, opts: { after?: () => void } = {}) {
   const act = usePersonAction<StageResponse>(contactId);
   const stopper = usePersonAction<EnrollmentChange>(contactId);
   const toast = useToast();
+  const after = useRef(opts.after);
+  after.current = opts.after;
 
   const stop = useCallback(
     async (enrollmentId: string, plan: string) => {
@@ -40,6 +47,7 @@ export function useStageChange(contactId: string, labelOf: (key: string) => stri
         toast({ text: r.code === 'STAGE_UNDO_INVALID' ? UNDO_REFUSED : `Not undone. ${r.message}` });
         return;
       }
+      after.current?.();
       const still = r.data.stillRunning ?? null;
       toast({
         text: undoneText(r.data, labelOf),
@@ -94,6 +102,7 @@ export function useStageChange(contactId: string, labelOf: (key: string) => stri
     ): Promise<ActionResult<StageResponse>> => {
       const r = await act.run('POST', `/contacts/${contactId}/stage`, { stage: to });
       if (!r.ok) return r;
+      after.current?.();
       if (!o.hold) say(r.data, { to, lead: o.lead, also: o.also, from: o.from });
       return r;
     },
