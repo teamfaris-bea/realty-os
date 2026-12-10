@@ -176,7 +176,7 @@ for Phase 1; where a later module changed an entry, that module's section in
   before it lands; nobody lands their own work.
 - [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on every pull request and on every push to
   `main`: typecheck, lint with the architecture rules, rule coverage, the unit suites (the web suite in
-  two timezones), the database suite, the API suite in six shards and the browser suite in eight. It
+  two timezones), the database suite, and the API and browser suites in eight shards each. It
   uses a throwaway PostgreSQL container and the fake adapters, and reads no secret.
 - The repository is public. No account ids, email addresses, phone numbers or real names of people or
   partners go into code, tests, fixtures, commit messages or pull requests. Fixtures use invented people

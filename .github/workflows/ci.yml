@@ -102,13 +102,13 @@ jobs:
         run: pnpm --filter @realty/db exec vitest run test/perf.test.ts
 
   api:
-    name: API tests (shard ${{ matrix.shard }} of 6)
+    name: API tests (shard ${{ matrix.shard }} of 8)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     services:
       postgres:
         image: postgres:16
@@ -132,7 +132,9 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm db:setup
-      - run: pnpm --filter @realty/api exec vitest run --shard=${{ matrix.shard }}/6
+      # Two test files at a time, as the local full-suite runner does. With one worker per core beside the database
+      # container, single tests in src/isa ran 8 to 10 s each and one passed the 30 s test timeout.
+      - run: pnpm --filter @realty/api exec vitest run --shard=${{ matrix.shard }}/8 --maxWorkers=2
 
   e2e:
     name: Browser tests (shard ${{ matrix.shard }} of 8)
