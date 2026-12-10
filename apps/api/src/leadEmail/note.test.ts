@@ -45,6 +45,12 @@ describe('R-LEM-13 the timeline note of a lead email', () => {
     expect(notes).toHaveLength(1);
     expect(notes[0]).toMatchObject({ source: 'lead_email', author_user_id: null, imported: false, pinned: false });
     expect(notes[0]!.body).toBe(`Lead email · ${sourceName}\nProperty: 12 Elm St, Springfield, IL 62701\nIs the house still available?`);
+    // it is on the person's timeline, as a note of source lead_email that no member wrote
+    const tl = await call<{ items: { type: string; id: string; detail: string | null; preview: string | null; actor: unknown }[] }>(w.owner, 'GET', `/contacts/${contactId}/timeline`);
+    expect(tl.status).toBe(200);
+    const shown = tl.body.items.filter((i) => i.type === 'note');
+    expect(shown).toHaveLength(1);
+    expect(shown[0]).toMatchObject({ id: notes[0]!.id, detail: 'lead_email', preview: notes[0]!.body, actor: null });
   });
 
   it('R-LEM-13 E1261: a sign-in token quoted in the message or the property line is never in the note: it is built from what the intake stored after redaction', async () => {
