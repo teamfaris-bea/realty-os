@@ -1,16 +1,18 @@
 // Promises: open promise tasks, overdue first, one tap to mark done. A Team Lead (and Owner or
 // Admin) sees every promise their role can see and can narrow to one agent. Reschedule sets the
-// due time. Log a call writes the outside-activity note the timeline already shows.
+// due time. Log a call opens the person page's own Log sheet (notes/LogSheet.tsx; R-DAY-3): it asks
+// what happened, and its save carries a noteId, so a retry is the same note. This page posts no log.
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { type FormEvent, type ReactNode, useId, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Button, Card, EmptyState, Notice } from '../../design/index.js';
-import { ApiError, messageFor, useApi, useSession } from '../../shell/index.js';
+import { type ApiError, messageFor, useApi, useSession } from '../../shell/index.js';
 import { AgentSheetsProvider, useAgentSheets } from '../feed/lib/AgentSheets.js';
 import { formatDateTime } from '../feed/lib/format.js';
 import { useMutate, useNow } from '../feed/lib/hooks.js';
 import { AGENT_ERROR_MESSAGES } from '../feed/lib/messages.js';
 import type { TaskView } from '../feed/lib/types.js';
+import { LogSheet } from '../notes/LogSheet.js';
 import { useFilterOptions } from '../people/api.js';
 import { promiseBands } from './bands.js';
 
@@ -94,13 +96,11 @@ function toLocalInput(iso: string | null): string {
 
 function PromiseRow({ task, overdue }: { task: TaskView; overdue: boolean }) {
   const { announce } = useAgentSheets();
-  const api = useApi();
   const qc = useQueryClient();
   const done = useMutate<Record<string, unknown>, { task: TaskView }>('PATCH', { invalidate: [['tasks'], ['feed'], ...(task.contact ? [['timeline', task.contact.id] as const] : [])] });
   const shift = useMutate<Record<string, unknown>, { task: TaskView }>('PATCH', { invalidate: [['tasks'], ['feed']] });
   const [when, setWhen] = useState(toLocalInput(task.dueAt));
   const [dating, setDating] = useState(false);
-  const [logError, setLogError] = useState<string | null>(null);
   const [logging, setLogging] = useState(false);
 
   const markDone = async () => {
@@ -117,20 +117,11 @@ function PromiseRow({ task, overdue }: { task: TaskView; overdue: boolean }) {
       announce(`Rescheduled: ${task.title}`);
     }
   };
-  const logTouch = async () => {
-    if (!task.contact) return;
-    setLogging(true);
-    setLogError(null);
-    try {
-      await api.post(`/contacts/${task.contact.id}/activities`, { kind: 'call', direction: 'outbound', outcome: 'connected', at: new Date().toISOString(), body: `About: ${task.title}` });
-      await qc.invalidateQueries({ queryKey: ['timeline', task.contact.id] });
-      announce(`Logged a call with ${task.contact.name}`);
-    } catch (e) {
-      const err = e instanceof ApiError ? e : null;
-      setLogError(err ? messageFor(err, AGENT_ERROR_MESSAGES) : 'That call was not logged. Try again.');
-    } finally {
-      setLogging(false);
-    }
+  const closeLog = () => {
+    setLogging(false);
+    // what the log (and the stage step it may go on to) changed elsewhere is read again; the person's own
+    // queries, the timeline among them, are refreshed by the sheet's save
+    for (const key of [['feed'], ['tasks']]) void qc.invalidateQueries({ queryKey: key });
   };
 
   return (
@@ -159,7 +150,7 @@ function PromiseRow({ task, overdue }: { task: TaskView; overdue: boolean }) {
           Reschedule
         </Button>
         {task.contact ? (
-          <Button variant="secondary" pending={logging} onClick={() => void logTouch()}>
+          <Button variant="secondary" onClick={() => setLogging(true)}>
             Log a call
           </Button>
         ) : null}
@@ -177,7 +168,7 @@ function PromiseRow({ task, overdue }: { task: TaskView; overdue: boolean }) {
       ) : null}
       {done.error ? <Notice tone="error">{done.error.message}</Notice> : null}
       {shift.error ? <Notice tone="error">{shift.error.message}</Notice> : null}
-      {logError ? <Notice tone="error">{logError}</Notice> : null}
+      {logging && task.contact ? <LogSheet contactId={task.contact.id} contactName={task.contact.name} onClose={closeLog} /> : null}
     </Card>
   );
 }
