@@ -198,4 +198,65 @@ describe('R-ISA-4 R-ISA-20: every follow-up of one epoch is its own turn', () =>
     await runIsa(h, w.tenantId, 1);
     await expectFollowUp(l, 1, calls);
   }));
+
+  // b19 second review, F5. A follow-up job queued before the payload carried `at`, put off once by a chain hold
+  // (AI_ISA_LIVE_OFF, ISA_CAP_REACHED): the worker moves its run_at, which then is no instant the assignment names.
+  /** A legacy follow-up job (no `at`) whose run_at is next_follow_up_at, held once: the turn returns `retry` and the worker moves run_at. */
+  async function heldLegacyFollowUp(): Promise<{ l: IsaLead; care: Awaited<ReturnType<typeof careOf>>; jobId: string; legacy: TurnPayload; next: Date }> {
+    const l = await inCare();
+    const care = await careOf(l.id);
+    const [current] = await pendingFollowUps(care.id);
+    const next = (await h.su.query<{ at: Date }>(`SELECT next_follow_up_at AS at FROM ai_isa_assignments WHERE id = $1`, [care.id])).rows[0]!.at;
+    const legacy = { ...current!.payload };
+    delete legacy.at;
+    await h.su.query(`UPDATE jobs SET payload = $2::jsonb, run_at = $3 WHERE id = $1`, [current!.id, JSON.stringify(legacy), next]);
+    await threeDaysPass(l);
+    // the deployment's AI sending switch is off for this one run: link 1 holds before any model call
+    const off = { ...(depsFromPlatform(h.app.platform) as object), aiIsaLiveOff: { sms: true, email: true } };
+    const calls = w.ai.calls.length;
+    const held = await runTurn(off as never, w.tenantId, legacy, { jobId: current!.id });
+    expect(held.kind).toBe('retry');
+    expect(w.ai.calls.length).toBe(calls);
+    expect(await followUpTurns(l.id)).toHaveLength(0);
+    // what the worker does with `retry`: the same job, the same payload, a later run_at
+    await h.su.query(`UPDATE jobs SET run_at = to_timestamp($2::double precision / 1000) WHERE id = $1`, [current!.id, (held as { retryAt: number }).retryAt]);
+    return { l, care, jobId: current!.id, legacy, next };
+  }
+
+  it('R-ISA-4: a follow-up job with no `at` that a hold put off once is still the follow-up when no other follow-up job is pending for the care: it asks the model once and sends', () => initiatedDayNow(h, w.tenantId, openZone(), async () => {
+    const { l, care, jobId, legacy } = await heldLegacyFollowUp();
+    expect((await pendingFollowUps(care.id)).map((j) => j.id)).toEqual([jobId]);
+    const calls = w.ai.calls.length;
+    expect(await runTurn(depsFromPlatform(h.app.platform) as never, w.tenantId, legacy, { jobId })).toEqual({ kind: 'done', code: 'QUEUED' });
+    await h.su.query(`DELETE FROM jobs WHERE id = $1`, [jobId]);
+    await runIsa(h, w.tenantId, 1);
+    await expectFollowUp(l, 1, calls);
+    // the same job once more (a worker lost after TX-B): the follow-up that text scheduled is pending, so this one does nothing
+    expect(await pendingFollowUps(care.id)).toHaveLength(1);
+    const again = (await h.su.query<{ id: string }>(`INSERT INTO jobs (tenant_id, queue, kind, payload, run_at, dedupe_key)
+      VALUES ($1, 'default', 'ai_isa.turn', $2::jsonb, now(), $3) RETURNING id`, [w.tenantId, JSON.stringify(legacy), `ai_isa.timer:${care.id}:follow_up:again`])).rows[0]!;
+    expect(await runTurn(depsFromPlatform(h.app.platform) as never, w.tenantId, legacy, { jobId: again.id })).toEqual({ kind: 'done', code: 'FOLLOW_UP_SUPERSEDED' });
+    expect(w.ai.calls.length - calls).toBe(1);
+    expect(await followUpTurns(l.id)).toHaveLength(1);
+  }));
+
+  it('R-ISA-4: a follow-up job with no `at` that a hold put off, with another follow-up job pending for the care: it does nothing (FOLLOW_UP_SUPERSEDED, no model call, no turn); the other job is the follow-up', () => initiatedDayNow(h, w.tenantId, openZone(), async () => {
+    const { l, care, jobId, legacy, next } = await heldLegacyFollowUp();
+    // the timer the assignment names, queued with its instant
+    const other = (await h.su.query<{ id: string }>(`INSERT INTO jobs (tenant_id, queue, kind, payload, run_at, dedupe_key)
+      VALUES ($1, 'default', 'ai_isa.turn', $2::jsonb, $3, $4) RETURNING id`,
+      [w.tenantId, JSON.stringify({ ...legacy, at: next.getTime() }), next, `ai_isa.timer:${care.id}:follow_up:other`])).rows[0]!;
+    const calls = w.ai.calls.length;
+    const before = { care: await careOf(l.id), messages: await aiMessages(h, l.id) };
+    expect(await runTurn(depsFromPlatform(h.app.platform) as never, w.tenantId, legacy, { jobId })).toEqual({ kind: 'done', code: 'FOLLOW_UP_SUPERSEDED' });
+    expect(w.ai.calls.length).toBe(calls);
+    expect(await followUpTurns(l.id)).toHaveLength(0);
+    expect({ care: await careOf(l.id), messages: await aiMessages(h, l.id) }).toEqual(before);
+    // the job that carries the instant the assignment names is the follow-up
+    await h.su.query(`DELETE FROM jobs WHERE id = $1`, [jobId]);
+    expect(await runTurn(depsFromPlatform(h.app.platform) as never, w.tenantId, { ...legacy, at: next.getTime() }, { jobId: other.id })).toEqual({ kind: 'done', code: 'QUEUED' });
+    await h.su.query(`DELETE FROM jobs WHERE id = $1`, [other.id]);
+    await runIsa(h, w.tenantId, 1);
+    await expectFollowUp(l, 1, calls);
+  }));
 });

@@ -270,7 +270,13 @@ async function txA(deps: TurnDeps, tenantId: string, p: TurnPayload, run: TurnRu
       WHERE tenant_id = app.tenant_id() AND id = ${a.id}`.execute(tx)).rows[0]?.at?.getTime() ?? null;
     const jobRunAt = !followUp || p.at !== undefined || run.jobId === undefined ? null
       : (await sql<{ at: Date | null }>`SELECT app.job_run_at(${run.jobId}::bigint) AS at`.execute(tx)).rows[0]?.at?.getTime() ?? null;
-    const followUpAt = !followUp ? null : p.at ?? jobRunAt ?? nextFollowUpAt ?? now;
+    // A legacy job that a hold put off once (AI_ISA_LIVE_OFF, ISA_CAP_REACHED: the worker moved its run_at) has a run_at
+    // the assignment does not name. It is still the follow-up when no other follow-up job is pending for this care; its
+    // instant is then the one the assignment names, so its turn row is the one it would have had (b19 second review, F5).
+    const legacyJob = followUp && p.at === undefined && run.jobId !== undefined;
+    const adopts = legacyJob && jobRunAt !== null && nextFollowUpAt !== null && jobRunAt !== nextFollowUpAt
+      && (await sql<{ other: boolean }>`SELECT app.isa_follow_up_job_pending(${a.id}::uuid, ${run.jobId!}::bigint) AS other`.execute(tx)).rows[0]?.other === false;
+    const followUpAt = !followUp ? null : p.at ?? (adopts ? nextFollowUpAt : jobRunAt) ?? nextFollowUpAt ?? now;
     const triggerKey = turnTriggerKey({ trigger: p.trigger, epoch: a.epoch, inboundSeq: event.type === 'inbound' ? inbounds.at(-1)!.seq : null, timer: p.timer ?? null, followUpAt });
     const awaiting = r.actions.find((x) => x.kind === 'await_model');
     // A decided turn row is never the row of a new model call: TX-B's guard (`status = 'deciding'`) would match nothing,
@@ -282,9 +288,10 @@ async function txA(deps: TurnDeps, tenantId: string, p: TurnPayload, run: TurnRu
     // after a reply two timers are pending. Only the one the assignment names (next_follow_up_at, the latest scheduled)
     // is the follow-up; an earlier one is a no-op, or the person would be followed up once per timer, not once per cadence.
     // A payload with `at` is that instant. A legacy payload without it is the job's own run_at, not the assignment's
-    // current next_follow_up_at (two queued jobs would otherwise both adopt it and both send).
+    // current next_follow_up_at (two queued jobs would otherwise both adopt it and both send), unless it is the only
+    // follow-up job left for this care (`adopts`, above).
     if (followUp && nextFollowUpAt !== null && p.at !== undefined && nextFollowUpAt !== p.at) return { kind: 'done', code: 'FOLLOW_UP_SUPERSEDED' } as const;
-    if (followUp && p.at === undefined && run.jobId !== undefined && (jobRunAt === null || nextFollowUpAt === null || jobRunAt !== nextFollowUpAt)) return { kind: 'done', code: 'FOLLOW_UP_SUPERSEDED' } as const;
+    if (legacyJob && (jobRunAt === null || nextFollowUpAt === null || (jobRunAt !== nextFollowUpAt && !adopts))) return { kind: 'done', code: 'FOLLOW_UP_SUPERSEDED' } as const;
     const turn = await ensureTurn(tx, deps.ids, ctx, { triggerKind: p.trigger === 'control' || p.trigger === 'sweep' ? p.trigger : event.type === 'inbound' ? 'inbound' : p.trigger, triggerKey, pinnedSeq: conv.seq });
     const lastSeq = inbounds.at(-1)?.seq ?? a.machine.lastInboundSeq;
     const applied = await applyActionsInTx({ tx, deps, actor: actor(tenantId), ctx, now, turnId: turn.id, pinnedSeq: conv.seq }, { state: r.state, actions: r.actions.filter((x) => x.kind !== 'await_model') });
