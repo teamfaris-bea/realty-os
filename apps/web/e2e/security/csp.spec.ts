@@ -118,7 +118,7 @@ test('the signed-in shell and every surface page load with zero CSP violations',
     return r.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: { code: 'NOT_FOUND', requestId: 'e2e' } }) });
   });
   const id = '01900000-0000-7000-8000-0000000000c1';
-  const paths = ['/', '/approvals', `/contacts/${id}`, `/contacts/${id}/thread`, '/deals', `/deals/${id}`, '/imports', `/imports/${id}`, '/listings', `/listings/${id}`, '/pond', '/search', '/tasks', '/team', '/team/scoreboard', '/settings/playbooks', `/settings/playbooks/${id}`, '/settings/compliance', '/settings/team', '/admin/members', '/admin/routing', '/admin/numbers', '/account', '/more'];
+  const paths = ['/', '/approvals', `/contacts/${id}`, `/contacts/${id}/thread`, '/deals', `/deals/${id}`, '/imports', `/imports/${id}`, '/listings', `/listings/${id}`, '/pond', '/search', '/tasks', '/team', '/team/scoreboard', '/settings/playbooks', `/settings/playbooks/${id}`, '/settings/compliance', '/settings/team', '/settings/ai-assistant', '/settings/ai-assistant/team', '/pipeline', '/promises', '/admin/members', '/admin/routing', '/admin/numbers', '/account', '/more'];
   for (const path of paths) {
     await page.goto(`${baseUrl}${path}`);
     await expect(page.locator('main, [role="main"]').first(), path).toBeVisible();
