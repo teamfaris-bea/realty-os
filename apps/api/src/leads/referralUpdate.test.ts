@@ -18,7 +18,7 @@ import { contactsWith, enableInbox, labelledBody, leadAddress, outcomeOf, postLe
 import { systemActor } from '../worker/systemActor.js';
 import { feedOf } from '../workspace/testing.js';
 import { leadsHandlers } from './handlers.js';
-import { REFERRAL_TASK_NOTES, REFERRAL_TASK_TITLE, REFERRAL_UPDATE_JOB, referralTaskDueAt, referralUpdateTaskId, remindReferralUpdates } from './referralUpdate.js';
+import { REFERRAL_TASK_TITLE, REFERRAL_UPDATE_JOB, referralTaskDueAt, referralTaskNotes, referralUpdateTaskId, remindReferralUpdates } from './referralUpdate.js';
 import { command, contactState, leadsWorld, postIntake } from './testing.js';
 
 let h: ApiHarness;
@@ -139,10 +139,12 @@ describe('R-LSRC-11 the day-five referral update reminder', () => {
     expect(tasks).toHaveLength(1);
     expect(tasks[0]).toMatchObject({ id: referralUpdateTaskId(lead.inquiryId), status: 'open', kind: 'follow_up', assignee_user_id: lead.owner.userId, created_by_kind: 'system', created_by_user_id: null });
     expect(tasks[0]!.title).toBe('Update this referral');
+    // what was checked (a member's note, message or call since the arrival) and the whole days since the arrival;
+    // no claim about what any referral source expects
     expect(tasks[0]!.notes).toBe(
-      'No update has been logged on this referral in 5 days. Many referral programs expect regular updates; check the program\'s own rule. Logging here does not notify the program. Nothing was sent to the client.',
+      'No note, message or call by a member of your team was logged in the 5 days after this referral arrived. Automatic replies and messages that failed to send are not counted. If this source has its own rule for updates, check it. Logging here does not notify anyone outside your team. This reminder sent nothing to the client.',
     );
-    expect([REFERRAL_TASK_TITLE, REFERRAL_TASK_NOTES]).toEqual([tasks[0]!.title, tasks[0]!.notes]);
+    expect([REFERRAL_TASK_TITLE, referralTaskNotes(5)]).toEqual([tasks[0]!.title, tasks[0]!.notes]);
     // never due at once: an all-day task of a later day (which day, and what the team queue says, is the next test)
     expect(tasks[0]!.due_all_day).toBe(true);
     expect(tasks[0]!.due_at!.getTime()).toBeGreaterThan(t0);
@@ -288,6 +290,43 @@ describe('R-LSRC-11 the day-five referral update reminder', () => {
     expect((await tasksOf(failed.contactId)).map((t) => t.id)).toEqual([referralUpdateTaskId(failed.inquiryId)]);
     // the task is for the NEWEST referral inquiry
     expect((await tasksOf(again.contactId)).map((t) => t.id)).toEqual([referralUpdateTaskId(second.inquiryId)]);
+  });
+
+  it('R-LSRC-11 E1271: the words say what was checked and the real time since the referral arrived: 12 days for a referral the job first sees on day 12, not 5; an appointment booked on day 2 is not a note, message or call, so the task is opened and its words are true; no sentence says what a referral source expects', async () => {
+    // (a) the job first sees this referral 12 days after it arrived (the first run after a release, an owner given late)
+    const late = await referralLead({ fullName: 'Jo Carrick' });
+    await arrivedAgo(late.inquiryId, '12 days 3 hours');
+
+    // (b) the agent booked an appointment on day 2 and wrote nothing down
+    const booked = await referralLead({ fullName: 'Kit Marlowe' });
+    await arrivedAgo(booked.inquiryId, '6 days 23 hours');
+    const appt = await call<{ appointment: { id: string } }>(booked.owner, 'POST', '/appointments', { kind: 'consult', startsAt: new Date(Date.now() + 86_400_000).toISOString(), endsAt: new Date(Date.now() + 90_000_000).toISOString(), contactId: booked.contactId });
+    expect(appt.status).toBe(201);
+    await h.su.query(`UPDATE appointments SET created_at = created_at - interval '4 days 23 hours' WHERE id = $1`, [appt.body.appointment.id]); // clock fixture: booked on day 2
+    // booking wrote no note, message or call of a person, so the words below are true of this person
+    expect((await h.su.query(
+      `SELECT (SELECT count(*)::int FROM notes WHERE contact_id = $1 AND author_user_id IS NOT NULL) AS notes,
+              (SELECT count(*)::int FROM messages WHERE contact_id = $1 AND initiator = 'human') AS messages, (SELECT count(*)::int FROM calls WHERE contact_id = $1) AS calls`,
+      [booked.contactId],
+    )).rows).toEqual([{ notes: 0, messages: 0, calls: 0 }]);
+
+    await remind();
+    expect((await tasksOf(late.contactId)).map((t) => [t.id, t.title, t.notes])).toEqual([[
+      referralUpdateTaskId(late.inquiryId),
+      'Update this referral',
+      'No note, message or call by a member of your team was logged in the 12 days after this referral arrived. Automatic replies and messages that failed to send are not counted. If this source has its own rule for updates, check it. Logging here does not notify anyone outside your team. This reminder sent nothing to the client.',
+    ]]);
+    expect((await tasksOf(booked.contactId)).map((t) => [t.id, t.title, t.notes])).toEqual([[
+      referralUpdateTaskId(booked.inquiryId),
+      'Update this referral',
+      'No note, message or call by a member of your team was logged in the 6 days after this referral arrived. Automatic replies and messages that failed to send are not counted. If this source has its own rule for updates, check it. Logging here does not notify anyone outside your team. This reminder sent nothing to the client.',
+    ]]);
+    // the words of every day count: whole days, never a claim about what a referral source or a program expects or does
+    for (const days of [1, 5, 19]) {
+      const words = referralTaskNotes(days);
+      expect(words).toContain(days === 1 ? 'in the 1 day after this referral arrived' : `in the ${days} days after this referral arrived`);
+      expect(words).not.toMatch(/program|expect|regular updates|in 5 days/i);
+    }
   });
 
   it('R-LSRC-11 E1272: one open task per person, not per inquiry: a second referral inquiry adds none while the first task is open (even renamed); once it is done the newer inquiry gets its own; one inquiry never gets a second task', async () => {
