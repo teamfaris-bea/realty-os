@@ -247,10 +247,10 @@ describe('R-LSRC-11 the day-five referral update reminder', () => {
     const src = await call<{ source: { id: string }; ingestToken: string }>(team.owner, 'POST', '/lead-sources', { name: 'Odd zone referrals', kind: 'referral' });
     expect(src.status).toBe(201);
     // both leads arrive and are accepted while the team's zone is still an ordinary one
-    const leads: { contactId: string; inquiryId: string; ownerId: string }[] = [];
+    const leads: { contactId: string; inquiryId: string; owner: TestClient }[] = [];
     for (const fullName of ['Ona Brandt', 'Pim Calder']) {
       const a = await arrive(src.body.ingestToken, { fullName });
-      leads.push({ contactId: a.contactId, inquiryId: a.inquiryId, ownerId: (await accept(a.contactId, team.agents)).userId });
+      leads.push({ contactId: a.contactId, inquiryId: a.inquiryId, owner: await accept(a.contactId, team.agents) });
     }
     const utc = zone('UTC');
     for (const [i, stored] of ['AKST', '<+03>-3'].entries()) {
@@ -268,7 +268,8 @@ describe('R-LSRC-11 the day-five referral update reminder', () => {
       expect([stored, run.opened]).toEqual([stored, 1]);
       const tasks = await tasksOf(lead.contactId);
       expect(tasks).toHaveLength(1);
-      expect(tasks[0]).toMatchObject({ id: referralUpdateTaskId(lead.inquiryId), status: 'open', title: 'Update this referral', assignee_user_id: lead.ownerId, due_all_day: true, due_tz: 'UTC' });
+      expect(tasks[0]).toMatchObject({ id: referralUpdateTaskId(lead.inquiryId), status: 'open', title: 'Update this referral', assignee_user_id: lead.owner.userId, due_all_day: true, due_tz: 'UTC' });
+      expect(lead.owner.userId).toEqual(expect.any(String));
       // due the UTC calendar day after the run's own instant (nothing here reads the wall clock)
       expect(tasks[0]!.due_at!.getTime()).toBe(referralTaskDueAt(run.now, utc));
       expect(localDateOf(instant(tasks[0]!.due_at!.getTime()), utc)).toBe(new Date(Math.floor(run.now / DAY_MS) * DAY_MS + DAY_MS).toISOString().slice(0, 10));
