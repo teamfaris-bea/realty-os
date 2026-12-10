@@ -314,12 +314,12 @@ describe('Contact: full view', () => {
     await u.click(within(dialog).getByRole('button', { name: 'Add' }));
     expect(await findToast('Promise saved: Send the comps')).toBeInTheDocument();
     expect(fake.callsTo('POST /tasks').at(-1)!.body).toMatchObject({ title: 'Send the comps', kind: 'promise', contactId: c.id });
+    expect(fake.callsTo('POST /tasks').at(-1)!.body).not.toHaveProperty('assigneeUserId');
+    // an agent assigns only to themselves, so the sheet offers nobody else (R-DAY-1). The sentence for a member the
+    // server refuses is asserted where "Assign to" is offered: AddTaskSheet.test.tsx, as an Owner.
     await u.click(await screen.findByRole('button', { name: 'Add a task' }));
     const again = await screen.findByRole('dialog', { name: 'Add a task for Jane Doe' });
-    await u.type(within(again).getByLabelText('What'), 'For Blake');
-    await u.selectOptions(within(again).getByLabelText('Assign to'), '01900000-0000-7000-8000-0000000000bb');
-    await u.click(within(again).getByRole('button', { name: 'Add' }));
-    expect(await within(again).findByRole('alert')).toHaveTextContent("That person can't be assigned this task.");
+    expect(within(again).queryByLabelText('Assign to')).toBeNull();
   });
 
   it('has no axe violations', async () => {

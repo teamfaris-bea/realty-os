@@ -150,6 +150,10 @@ export async function createTaskOnce(tx: Tx, actor: UserActor, ids: IdGenerator,
   }
   await assertRefsVisible(tx, b);
   const assignee = b.assigneeUserId ?? actor.userId;
+  // R-DAY-1: a promise is something its assignee told the person themselves ("You promised this" on their Today card,
+  // "<member> made it" on the team queue). Nobody records one in another member's name, whatever their role; the
+  // refusal comes before the assignment check, so it says nothing about who may be assigned to.
+  if (b.kind === 'promise' && assignee !== actor.userId) throw new AppError('PROMISE_FOR_SELF_ONLY');
   await assertAssignable(tx, actor, assignee);
   const id = b.id ?? ids.next<'TaskId'>();
   const r = await sql`

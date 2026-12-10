@@ -1,6 +1,12 @@
 // Add a task from the contact page (phone first). Kind, due, assignee (defaults to me) and a note,
 // through POST /tasks. A promise is a kind the data model already stores. Opening the sheet, picking
 // Promise and tapping Add is three taps; typing the title is not a tap.
+//
+// Who a task can be for (R-DAY-1): a promise is always the caller's own, so choosing Promise fixes
+// "Assign to" to Me and says why. Other members are offered only to the roles the server lets assign
+// (api/workspace assertAssignable: Owner and Admin anyone active, a Team Lead their team); everyone
+// else has no "Assign to" at all. A Team Lead sees every active member, because the web does not know
+// their team: one the server refuses is said in a sentence (ASSIGNEE_NOT_ELIGIBLE).
 import { type FormEvent, useId, useRef, useState } from 'react';
 import { Button, Dialog, Notice, TextField } from '../../design/index.js';
 import { useSession } from '../../shell/index.js';
@@ -17,6 +23,11 @@ export const TASK_KIND_CHOICES = [
 ] as const;
 
 export type AddTaskKind = (typeof TASK_KIND_CHOICES)[number]['kind'];
+
+/** The roles POST /tasks lets assign a task to someone else (assertAssignable). */
+const CAN_ASSIGN = new Set(['owner', 'admin', 'team_lead']);
+
+export const PROMISE_IS_YOURS = 'A promise is something you told them yourself, so it is yours. For someone else, add a follow-up.';
 
 const fieldClass = 'min-h-tap w-full rounded-xl border border-line bg-surface px-3 text-[17px] text-ink';
 
@@ -37,14 +48,19 @@ export function AddTaskSheet({ contactId, contactName, onClose }: { contactId: s
   const { session } = useSession();
   const titleRef = useRef<HTMLInputElement>(null);
   const formId = useId();
+  const whyMeId = useId();
   const [kind, setKind] = useState<AddTaskKind>('todo');
   const [title, setTitle] = useState('');
   const [due, setDue] = useState('');
   const [assignee, setAssignee] = useState('');
   const [notes, setNotes] = useState('');
-  const members = useFilterOptions(true);
+  const canAssign = CAN_ASSIGN.has(session?.tenant?.role ?? '');
+  const members = useFilterOptions(canAssign);
   const me = session?.user.id ?? null;
-  const others = (members.data?.members ?? []).filter((m) => m.active && m.userId !== me);
+  const others = canAssign ? (members.data?.members ?? []).filter((m) => m.active && m.userId !== me) : [];
+  const promise = kind === 'promise';
+  // R-DAY-1: a promise is never for someone else, whatever was chosen before Promise was
+  const forUserId = promise ? '' : assignee;
   const m = useMutate<Record<string, unknown>, { task: TaskView }>('POST', { invalidate: [['tasks'], ['feed'], ['timeline', contactId]] });
 
   const submit = async (e: FormEvent) => {
@@ -59,7 +75,7 @@ export function AddTaskSheet({ contactId, contactName, onClose }: { contactId: s
       contactId,
       ...(notes.trim() ? { notes: notes.trim() } : {}),
       ...(at ? { dueAt: at.toISOString() } : {}),
-      ...(assignee ? { assigneeUserId: assignee } : {}),
+      ...(forUserId ? { assigneeUserId: forUserId } : {}),
     });
     if (r.ok) {
       announce(kind === 'promise' ? `Promise saved: ${t}` : `Task saved: ${t}`);
@@ -97,17 +113,26 @@ export function AddTaskSheet({ contactId, contactName, onClose }: { contactId: s
           Due
           <input type="datetime-local" value={due} onChange={(e) => setDue(e.target.value)} className={fieldClass} />
         </label>
-        <label className="flex flex-col gap-1.5 text-[15px] font-medium text-ink">
-          Assign to
-          <select value={assignee} onChange={(e) => setAssignee(e.target.value)} className={fieldClass}>
-            <option value="">Me</option>
-            {others.map((person) => (
-              <option key={person.userId} value={person.userId}>
-                {person.name}
-              </option>
-            ))}
-          </select>
-        </label>
+        {canAssign ? (
+          <div className="flex flex-col gap-1.5">
+            <label className="flex flex-col gap-1.5 text-[15px] font-medium text-ink">
+              Assign to
+              <select value={forUserId} onChange={(e) => setAssignee(e.target.value)} disabled={promise} aria-describedby={promise ? whyMeId : undefined} className={`${fieldClass} disabled:opacity-70`}>
+                <option value="">Me</option>
+                {others.map((person) => (
+                  <option key={person.userId} value={person.userId}>
+                    {person.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {promise ? (
+              <p id={whyMeId} className="text-[14px] text-ink-muted">
+                {PROMISE_IS_YOURS}
+              </p>
+            ) : null}
+          </div>
+        ) : null}
         <label className="flex flex-col gap-1.5 text-[15px] font-medium text-ink">
           Note
           <textarea value={notes} onChange={(e) => setNotes(e.target.value)} maxLength={5000} rows={3} className="min-h-[96px] w-full rounded-xl border border-line bg-surface px-3.5 py-2.5 text-[17px] text-ink" />

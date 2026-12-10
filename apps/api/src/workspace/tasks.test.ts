@@ -143,6 +143,29 @@ describe('tasks', () => {
     expect((await call(a, 'POST', '/tasks', { title: 'x', kind: 'vow' })).code).toBe('VALIDATION_FAILED'); // a person may record a promise; an unknown kind is still refused
     expect((await call(a, 'POST', '/tasks', { title: 'x', tenant_id: w.tenantId })).code).toBe('VALIDATION_FAILED');
   });
+
+  it('R-DAY-1 E1247: a promise is recorded only for oneself; a Team Lead, the Owner or an agent naming someone else is refused and nothing is written', async () => {
+    const [a, b] = w.agents as [(typeof w.agents)[number], (typeof w.agents)[number]];
+    const c = await contactOf(b, { firstName: 'Robin' });
+    const count = async () => Number((await h.su.query("SELECT count(*) AS n FROM tasks WHERE tenant_id = $1 AND kind = 'promise'", [w.tenantId])).rows[0].n);
+    const before = await count();
+    // a Team Lead may assign a follow-up to their agent (the test above), but cannot record a promise in the agent's name
+    const lead = await call(w.teamLead!, 'POST', '/tasks', { title: 'Send Robin the comps', kind: 'promise', contactId: c.id, assigneeUserId: b.userId });
+    expect([lead.status, lead.code]).toEqual([422, 'PROMISE_FOR_SELF_ONLY']);
+    const own = await call(w.owner, 'POST', '/tasks', { title: 'Send Robin the comps', kind: 'promise', assigneeUserId: a.userId });
+    expect([own.status, own.code]).toEqual([422, 'PROMISE_FOR_SELF_ONLY']);
+    // an agent naming a teammate learns the same thing, not whether that teammate can be assigned to
+    const peer = await call(a, 'POST', '/tasks', { title: 'Send Robin the comps', kind: 'promise', assigneeUserId: b.userId });
+    expect([peer.status, peer.code]).toEqual([422, 'PROMISE_FOR_SELF_ONLY']);
+    expect(await count()).toBe(before);
+    // the same body as a follow-up is still the lead's to give, and a promise naming oneself is one's own
+    const followUp = await call<{ task: { kind: string; assigneeUserId: string } }>(w.teamLead!, 'POST', '/tasks', { title: 'Send Robin the comps', kind: 'follow_up', contactId: c.id, assigneeUserId: b.userId });
+    expect(followUp.status).toBe(201);
+    expect(followUp.body.task).toMatchObject({ kind: 'follow_up', assigneeUserId: b.userId });
+    const mine = await call<{ task: { kind: string; assigneeUserId: string } }>(b, 'POST', '/tasks', { title: 'Send Robin the comps', kind: 'promise', contactId: c.id, assigneeUserId: b.userId });
+    expect(mine.status).toBe(201);
+    expect(mine.body.task).toMatchObject({ kind: 'promise', assigneeUserId: b.userId });
+  });
 });
 
 describe('appointments and outcomes', () => {
