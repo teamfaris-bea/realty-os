@@ -92,7 +92,7 @@ test("R-GATE-14: compose opens on the open web chat, where Jane wrote last, and 
   await signIn(page);
   await page.goto(`${stack.webUrl}/contacts/${jane.id}`);
   // tap 1: open the conversation
-  await page.getByRole('link', { name: 'Open' }).click();
+  await page.getByRole('link', { name: 'Open', exact: true }).click();
   const chat = page.getByRole('radio', { name: 'Web chat' });
   await expect(chat).toBeChecked({ timeout: 15_000 });
   await expect(page.getByTestId('channel-why')).toHaveText('Replying in web chat, where Jane wrote last.');
