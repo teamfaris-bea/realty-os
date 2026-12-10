@@ -13,7 +13,8 @@ export function taskTimelineText(detail: string | null, preview: string | null):
   const [kind, status] = detail.split(':');
   const word = KIND_WORD[kind ?? ''] ?? 'Task';
   const title = preview?.trim() || word;
-  if (status === 'done' && kind === 'promise') return `Promise kept: ${title}`;
+  // "done", not "kept": the record knows the task was marked Done, not whether the promise was kept or kept on time
+  if (status === 'done' && kind === 'promise') return `Promise done: ${title}`;
   if (status === 'done') return `Done: ${title}`;
   if (status === 'canceled') return `Canceled: ${title}`;
   return `${word}: ${title}`;
