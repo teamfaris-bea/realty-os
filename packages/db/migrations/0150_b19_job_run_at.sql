@@ -1,7 +1,9 @@
 -- A follow-up job queued before its payload carried `at` is identified by jobs.run_at (R-ISA-4).
 -- app_user inserts jobs and cannot read them, so the turn asks this function for that one instant.
 -- Numbered 0150: 0123 is on main, and 0160 is the AI-budget index on the branch that lands after this one.
--- 0124-0149 and 0151-0159 stay open.
+-- The runner refuses a pending migration that sorts before an applied one (src/migrate.ts). So once 0160 is
+-- applied, the numbers below it (0124-0149, 0151-0159) can no longer be used: a later migration takes a
+-- number above the highest applied one.
 
 CREATE FUNCTION app.job_run_at(p_id bigint) RETURNS timestamptz
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$

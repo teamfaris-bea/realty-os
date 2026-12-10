@@ -2,7 +2,8 @@
 -- (docs/AI_ISA.md §3.7; DATA_MODEL E906).
 -- Numbered 0160 on purpose: 0123 is already on main, and a pending migration that sorts before
 -- an applied one is refused. 0111 was this index on next/cma-ai; 0112 was the unmerged policy
--- guard. 0124 through 0159 are left for the other lanes in flight. Architecture notes are §21.95.
+-- guard. For the same reason 0124 through 0159 cannot be used once this migration is applied: a later
+-- migration takes a number above the highest applied one. Architecture notes are §21.95.
 --
 --   Before every provider call an AI assistant turn reserves the call (apps/api isa/spend.ts): under the team's
 --   model-budget advisory lock it counts today's ai_runs rows of purpose 'ai_isa_turn' (the team-local day) and inserts
