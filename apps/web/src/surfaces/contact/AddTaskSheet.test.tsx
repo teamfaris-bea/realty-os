@@ -7,7 +7,9 @@ import { FakeFetch, IDS, agentApp, err, findToast, fullContact } from '../feed/l
 
 const BLAKE = '01900000-0000-7000-8000-0000000000bb';
 
-function fake(post: (body: Record<string, unknown>) => { status: number; body?: unknown }) {
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+function fake(post: (body: Record<string, unknown>, n: number) => { status: number; body?: unknown } | 'network-error') {
   const c = fullContact();
   return new FakeFetch()
     .on(`GET /contacts/${c.id}`, { status: 200, body: { contact: c } })
@@ -17,7 +19,7 @@ function fake(post: (body: Record<string, unknown>) => { status: number; body?: 
     .on(`GET /deals?contactId=${c.id}`, { status: 200, body: { deals: [] } })
     .on(`GET /contacts/${c.id}/saved-searches`, { status: 200, body: { searches: [] } })
     .on('GET /people/filter-options', { status: 200, body: { sources: [], members: [{ userId: BLAKE, name: 'Blake Chen', role: 'agent', active: true }] } })
-    .on('POST /tasks', (call) => post(call.body as Record<string, unknown>));
+    .on('POST /tasks', (call, n) => post(call.body as Record<string, unknown>, n));
 }
 
 const saved = (body: Record<string, unknown>) => ({ status: 201, body: { task: { id: IDS.task, title: body['title'], kind: body['kind'], status: 'open' }, replayed: false } });
@@ -90,5 +92,66 @@ describe('Add a task: who it is for', () => {
     const alert = await within(dialog).findByRole('alert');
     expect(alert).toHaveTextContent('A promise is something you told them yourself. Add it for yourself, or add a follow-up for someone else.');
     expect(alert).not.toHaveTextContent('PROMISE_FOR_SELF_ONLY');
+  });
+});
+
+describe('Add a task: one id per open sheet (R-STG-6)', () => {
+  it('R-DAY-5 R-STG-6 E1253: two posts from one open sheet carry the same id, the toast says the task the server stored, and reopening the sheet makes a new id', async () => {
+    // POST /tasks as the API answers it (createTaskOnce): the first body an id was created with is the task; the same
+    // id again is a replay of it. The first answer is lost on the way back.
+    const stored = new Map<string, Record<string, unknown>>();
+    const f = fake((body, n) => {
+      const id = body['id'] as string;
+      const replayed = stored.has(id);
+      if (!replayed) stored.set(id, body);
+      if (n === 1) return 'network-error';
+      const first = stored.get(id)!;
+      return { status: replayed ? 200 : 201, body: { task: { id, title: first['title'], kind: first['kind'], status: 'open' }, replayed } };
+    });
+    agentApp(f, `/contacts/${IDS.jane}`);
+    const u = userEvent.setup();
+    const dialog = await openSheet(u);
+    await u.type(within(dialog).getByLabelText('What'), 'Call the lender');
+    await u.click(within(dialog).getByRole('button', { name: 'Add' }));
+    // the answer was lost: the sheet stays open and says so; the same button again is the same task
+    expect(await within(dialog).findByRole('alert')).toBeInTheDocument();
+    await u.click(within(dialog).getByRole('button', { name: 'Add' }));
+    expect(await findToast('Task saved: Call the lender')).toBeInTheDocument();
+    const [a, b] = f.callsTo('POST /tasks').map((c) => c.body as { id?: string });
+    expect(a!.id).toMatch(UUID);
+    expect(b!.id).toBe(a!.id);
+    expect(stored.size).toBe(1);
+    // a sheet opened again is another task: a new id
+    const again = await openSheet(u);
+    await u.type(within(again).getByLabelText('What'), 'Send the comps');
+    await u.click(within(again).getByRole('button', { name: 'Add' }));
+    expect(await findToast('Task saved: Send the comps')).toBeInTheDocument();
+    const c = f.callsTo('POST /tasks').at(-1)!.body as { id?: string };
+    expect(c.id).toMatch(UUID);
+    expect(c.id).not.toBe(a!.id);
+    expect(stored.size).toBe(2);
+  });
+
+  it('R-DAY-5 E1253: a retry whose words were edited after a lost answer says what the server stored, not what the sheet now shows', async () => {
+    const stored = new Map<string, Record<string, unknown>>();
+    const f = fake((body, n) => {
+      const id = body['id'] as string;
+      const replayed = stored.has(id);
+      if (!replayed) stored.set(id, body);
+      if (n === 1) return 'network-error';
+      const first = stored.get(id)!;
+      return { status: replayed ? 200 : 201, body: { task: { id, title: first['title'], kind: first['kind'], status: 'open' }, replayed } };
+    });
+    agentApp(f, `/contacts/${IDS.jane}`);
+    const u = userEvent.setup();
+    const dialog = await openSheet(u);
+    await u.click(within(dialog).getByRole('radio', { name: 'Promise' }));
+    await u.type(within(dialog).getByLabelText('What'), 'Send the comps');
+    await u.click(within(dialog).getByRole('button', { name: 'Add' }));
+    await within(dialog).findByRole('alert');
+    await u.type(within(dialog).getByLabelText('What'), ' today');
+    await u.click(within(dialog).getByRole('button', { name: 'Add' }));
+    expect(await findToast('Promise saved: Send the comps')).toBeInTheDocument();
+    expect(stored.size).toBe(1);
   });
 });

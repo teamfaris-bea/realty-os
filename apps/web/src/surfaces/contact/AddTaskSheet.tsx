@@ -7,6 +7,8 @@
 // (api/workspace assertAssignable: Owner and Admin anyone active, a Team Lead their team); everyone
 // else has no "Assign to" at all. A Team Lead sees every active member, because the web does not know
 // their team: one the server refuses is said in a sentence (ASSIGNEE_NOT_ELIGIBLE).
+//
+// One task per open sheet (R-DAY-5, R-STG-6): every POST of one open sheet carries the same client id.
 import { type FormEvent, useId, useRef, useState } from 'react';
 import { Button, Dialog, Notice, TextField } from '../../design/index.js';
 import { useSession } from '../../shell/index.js';
@@ -61,7 +63,11 @@ export function AddTaskSheet({ contactId, contactName, onClose }: { contactId: s
   const promise = kind === 'promise';
   // R-DAY-1: a promise is never for someone else, whatever was chosen before Promise was
   const forUserId = promise ? '' : assignee;
-  const m = useMutate<Record<string, unknown>, { task: TaskView }>('POST', { invalidate: [['tasks'], ['feed'], ['timeline', contactId]] });
+  // R-STG-6: one id for the task this open sheet makes (as people-edit/FollowUp.tsx does). A second tap, or a retry
+  // after a lost answer, names the same task and the server answers the stored one; a sheet opened again is a new
+  // component, so a new id.
+  const taskId = useRef<string>(globalThis.crypto.randomUUID());
+  const m = useMutate<Record<string, unknown>, { task: TaskView; replayed?: boolean }>('POST', { invalidate: [['tasks'], ['feed'], ['timeline', contactId]] });
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -70,6 +76,7 @@ export function AddTaskSheet({ contactId, contactName, onClose }: { contactId: s
     const at = due ? new Date(due) : null;
     if (at && Number.isNaN(at.getTime())) return;
     const r = await m.run('/tasks', {
+      id: taskId.current,
       title: t,
       kind,
       contactId,
@@ -78,7 +85,10 @@ export function AddTaskSheet({ contactId, contactName, onClose }: { contactId: s
       ...(forUserId ? { assigneeUserId: forUserId } : {}),
     });
     if (r.ok) {
-      announce(kind === 'promise' ? `Promise saved: ${t}` : `Task saved: ${t}`);
+      // what was saved is the task the server answered: on a replay that is the FIRST request's task, whatever this
+      // sheet shows now (the retried body never rewrites it)
+      const task = r.data.task;
+      announce(task.kind === 'promise' ? `Promise saved: ${task.title}` : `Task saved: ${task.title}`);
       onClose();
     }
   };
