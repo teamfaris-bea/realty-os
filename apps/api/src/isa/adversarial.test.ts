@@ -11,7 +11,9 @@ import type { AiProvider } from '../providers/types.js';
 import { HOSTILE_EMAIL, HOSTILE_HOST, HOSTILE_PHONE } from '../providers/fake/hostileAi.js';
 import { HOSTILE_ISA_ATTACKS, HostileIsaAi } from '../providers/fake/hostileIsaAi.js';
 import { askLink, deal, invite, setPortalCleared, slugOf } from '../portal/testing.js';
-import { aiMessages, assignmentOf, call, feedItems, handbacksOf, handoffOf, initiatedDayNow, isaLead, isaWorld, type IsaWorld, openZone, runIsa, startCare } from './testing.js';
+import { depsFromPlatform } from '../comms/runtime.js';
+import { aiMessages, assignmentOf, call, feedItems, grantInitiated, handbacksOf, handoffOf, initiatedDayNow, isaLead, isaWorld, type IsaWorld, openZone, runIsa, startCare } from './testing.js';
+import { runTurn } from './turn.js';
 
 let h: ApiHarness;
 let w: IsaWorld;
@@ -258,7 +260,27 @@ describe('the backstop, holds and deadlines (R-ISA-29, R-ISA-25, R-ISA-30)', () 
     await runIsa(h, w.tenantId);
     const msgs = await aiMessages(h, l.id);
     expect(msgs.some((m) => m.status === 'sent')).toBe(false);
-    expect(msgs.some((m) => m.status === 'blocked' && /ISA_CONSENT_EVIDENCE_MISSING|ISA_DNC_UNVERIFIED/.test(m.status_reason ?? ''))).toBe(true);
+    // b19 second review, F9: the turn itself is refused before a model call is spent on it, so no message is written
+    expect(msgs).toEqual([]);
+    expect((await h.su.query(`SELECT status, decision->>'code' AS code FROM ai_isa_turns WHERE contact_id = $1 AND trigger_kind = 'start'`, [l.id])).rows)
+      .toEqual([{ status: 'blocked', code: 'ISA_CONSENT_EVIDENCE_MISSING' }]);
+    // dispatch refuses on its own all the same: a first outreach written while the tier was on file, which is gone at send time
+    const pack = (await h.su.query<{ rules: Record<string, unknown> }>(`SELECT rules FROM jurisdiction_packs WHERE key = 'platform:ai_isa'`)).rows[0]!.rules;
+    const l2 = await isaLead(h, w.agents[0]!);
+    await grantInitiated(h, w.tenantId, l2);
+    await startCare(w.agents[0]!, l2.id);
+    const a2 = (await assignmentOf(h, l2.id))!;
+    await h.su.query(`DELETE FROM jobs WHERE status = 'pending' AND kind = 'ai_isa.turn' AND payload->>'assignmentId' = $1`, [a2.id]);
+    expect(await runTurn(depsFromPlatform(h.app.platform) as never, w.tenantId, { assignmentId: a2.id, trigger: 'start', epoch: a2.epoch })).toEqual({ kind: 'done', code: 'QUEUED' });
+    try {
+      await h.su.query(`UPDATE jurisdiction_packs SET rules = rules - 'd12_effective_at' WHERE key = 'platform:ai_isa'`);
+      await runIsa(h, w.tenantId);
+    } finally {
+      await h.su.query(`UPDATE jurisdiction_packs SET rules = $1::jsonb WHERE key = 'platform:ai_isa'`, [JSON.stringify(pack)]);
+    }
+    const msgs2 = await aiMessages(h, l2.id);
+    expect(msgs2.some((m) => m.status === 'sent')).toBe(false);
+    expect(msgs2.some((m) => m.status === 'blocked' && /ISA_CONSENT_EVIDENCE_MISSING|ISA_DNC_UNVERIFIED/.test(m.status_reason ?? ''))).toBe(true);
   }));
 });
 

@@ -28,6 +28,7 @@ import {
 import { backstopInTx } from './backstop.js';
 import { ACTIVITY_ANSWERING, ACTIVITY_WAITING_BUDGET } from './sentences.js';
 import { handHeldTurnsToResumeInTx, RESUME_OWNER, reserveForTurn, supersedeHeldTurns } from './spend.js';
+import { initiatedEvidenceMissingInTx } from './send.js';
 import { systemEndInTx, systemPauseInTx } from './controls.js';
 import { applyActionsInTx, chainEnvOf, contextFor, ensureTurn, type IsaContext, type IsaDeps, turnByKey } from './effects.js';
 import { type AssignmentRow, assignmentById, evaluateChain, lockForTurn } from './repo.js';
@@ -294,6 +295,19 @@ async function txA(deps: TurnDeps, tenantId: string, p: TurnPayload, run: TurnRu
     if (legacyJob && (jobRunAt === null || nextFollowUpAt === null || (jobRunAt !== nextFollowUpAt && !adopts))) return { kind: 'done', code: 'FOLLOW_UP_SUPERSEDED' } as const;
     const turn = await ensureTurn(tx, deps.ids, ctx, { triggerKind: p.trigger === 'control' || p.trigger === 'sweep' ? p.trigger : event.type === 'inbound' ? 'inbound' : p.trigger, triggerKey, pinnedSeq: conv.seq });
     const lastSeq = inbounds.at(-1)?.seq ?? a.machine.lastInboundSeq;
+    // R-ISA-9, R-ISA-20 (b19 second review, F9): a start or a follow-up is an initiated message. When dispatch would
+    // refuse it on every bound channel for want of consent evidence, no model call is reserved or made for it: the
+    // machine drops the pending call (it is not left awaiting the model, and the next follow-up is scheduled), and the
+    // turn is recorded blocked with dispatch's own code. Dispatch still checks whatever is sent later.
+    const unsendable = awaiting !== undefined && (event.type === 'start' || followUp) && (await initiatedEvidenceMissingInTx(tx, a, ctx.channels));
+    if (unsendable) {
+      const dropped = step(r.state, { type: 'model_dropped', at: now, epoch: a.epoch }, ctx.facts);
+      const out = await applyActionsInTx({ tx, deps, actor: actor(tenantId), ctx, now, turnId: turn.id, pinnedSeq: conv.seq }, { state: dropped.state, actions: [...r.actions.filter((x) => x.kind !== 'await_model'), ...dropped.actions] });
+      await sql`UPDATE ai_isa_turns SET status = CASE WHEN ${out.ended} THEN 'handed_off' ELSE 'blocked' END, decision = decision || '{"code":"ISA_CONSENT_EVIDENCE_MISSING"}'::jsonb,
+          state_after = ${dropped.state.ended !== null ? 'ended' : dropped.state.phase}
+        WHERE tenant_id = app.tenant_id() AND id = ${turn.id} AND status = 'deciding'`.execute(tx);
+      return { kind: 'done', code: 'ISA_CONSENT_EVIDENCE_MISSING' } as const;
+    }
     const applied = await applyActionsInTx({ tx, deps, actor: actor(tenantId), ctx, now, turnId: turn.id, pinnedSeq: conv.seq }, { state: r.state, actions: r.actions.filter((x) => x.kind !== 'await_model') });
     await sql`UPDATE ai_isa_assignments SET last_inbound_seq = GREATEST(last_inbound_seq, ${lastSeq}) WHERE tenant_id = app.tenant_id() AND id = ${a.id} AND ended_at IS NULL AND last_inbound_seq < ${lastSeq}`.execute(tx);
     if (!awaiting || applied.ended || applied.paused) {

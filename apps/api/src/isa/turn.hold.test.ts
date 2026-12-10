@@ -10,7 +10,7 @@ import { BUDGET_HOLD_ACTIVITY, BUDGET_HOLD_OUTREACH, BUDGET_HOLD_REPLY } from '.
 import { withTenantTx } from '@realty/db';
 import { systemActor } from '../worker/systemActor.js';
 import { sweepInTx } from './handlers.js';
-import { aiMessages, assignmentOf, feedItems, handbacksOf, type IsaLead, isaLead, isaWorker, isaWorld, type IsaWorld, runIsa, startCare } from './testing.js';
+import { aiMessages, assignmentOf, feedItems, grantInitiated, handbacksOf, type IsaLead, isaLead, isaWorker, isaWorld, type IsaWorld, runIsa, startCare } from './testing.js';
 import { assignmentById } from './repo.js';
 import { budgetResumeSpreadMs, BUDGET_RESUME_SPREAD_MS, reserveForTurn } from './spend.js';
 import { agentAlertSmsBody, leadAlertTitle, lockScreenTitle } from '../workspace/lockScreenWords.js';
@@ -209,6 +209,8 @@ it('E905 R-ISA-29 R-ISA-20: a reply held at a budget is visible at once: the pin
 it('E905 R-ISA-20: a start turn held at a budget tells the lead\'s owner at once, by a notification on the person, that AI care waits for tomorrow\'s budget and that they can reach out; nothing goes to the person', async () => {
   const w = await isaWorld(h);
   const lead = await isaLead(h, w.agents[0]!);
+  // the consent for an initiated message is on file: without it a start or a follow-up is blocked before any budget is asked (turn.unsendable.test.ts)
+  await grantInitiated(h, w.tenantId, lead);
   expect((await startCare(w.agents[0]!, lead.id)).status).toBe(200);
   const a = (await assignmentOf(h, lead.id))!;
   const c: Care = { w, lead, assignmentId: a.id, epoch: a.epoch };
@@ -234,6 +236,8 @@ it('E905 R-ISA-20: a start turn held at a budget tells the lead\'s owner at once
 it('E905 R-ISA-20: a follow-up held at a budget tells the owner the same way, once for the day', async () => {
   const w = await isaWorld(h);
   const lead = await isaLead(h, w.agents[0]!);
+  // the consent for an initiated message is on file: without it a start or a follow-up is blocked before any budget is asked (turn.unsendable.test.ts)
+  await grantInitiated(h, w.tenantId, lead);
   expect((await startCare(w.agents[0]!, lead.id)).status).toBe(200);
   // one round: the start turn runs; its follow-up timer is scheduled for later and has not run
   await runIsa(h, w.tenantId, 1);
@@ -259,6 +263,8 @@ it('E905 R-ISA-20: a follow-up held at a budget tells the owner the same way, on
 it('E905 R-ISA-20: a budget wait is never announced as a pause: what its notification shows on a lock screen and in an alert text does not say paused, and it is not of the paused kind', async () => {
   const w = await isaWorld(h);
   const lead = await isaLead(h, w.agents[0]!);
+  // the consent for an initiated message is on file: without it a start or a follow-up is blocked before any budget is asked (turn.unsendable.test.ts)
+  await grantInitiated(h, w.tenantId, lead);
   expect((await startCare(w.agents[0]!, lead.id)).status).toBe(200);
   const a = (await assignmentOf(h, lead.id))!;
   const c: Care = { w, lead, assignmentId: a.id, epoch: a.epoch };

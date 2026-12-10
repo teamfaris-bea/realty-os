@@ -9,7 +9,7 @@ import { type ApiHarness, createApiHarness } from '../auth/testHarness.js';
 import { inboundSms } from '../comms/testing.js';
 import { depsFromPlatform } from '../comms/runtime.js';
 import { call } from '../workspace/testing.js';
-import { assignmentOf, isaLead, isaWorld, runIsa, startCare } from './testing.js';
+import { assignmentOf, grantInitiated, isaLead, isaWorld, runIsa, startCare } from './testing.js';
 import { runTurn } from './turn.js';
 let h: ApiHarness;
 beforeAll(async () => { h = await createApiHarness(); });
@@ -107,6 +107,8 @@ it('R-ISA-20: failed provider attempts still consume the model-call budget and s
 it('R-ISA-20: two people racing for the final team call make only one provider call', async () => {
   const { w, run } = await ready();
   const competing = await isaLead(h, w.agents[0]!);
+  // the consent for an initiated message is on file, so the competitor's start is a turn that asks the model (turn.unsendable.test.ts)
+  await grantInitiated(h, w.tenantId, competing);
   expect((await startCare(w.agents[0]!, competing.id)).status).toBe(200);
   const competitor = (await assignmentOf(h, competing.id))!;
   const historical = await isaLead(h, w.agents[0]!);

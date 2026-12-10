@@ -198,6 +198,25 @@ export async function initiatedTierPassesInTx(tx: Tx, a: NonNullable<Awaited<Ret
   return r.tier === 'initiated' && r.missing.length === 0;
 }
 
+/**
+ * Whether TX1 would refuse the message of a start or a follow-up turn for want of consent evidence
+ * (ISA_CONSENT_EVIDENCE_MISSING), asked before the message exists and before a model call is reserved for it (turn.ts;
+ * b19 second review, F9). It is consentFacts, the one copy of the rule TX1 runs, over the person's conversation, per
+ * bound channel the policy allows: a channel passes when the person's own message still makes it a reply, or the grant
+ * is on file. True only when no channel passes, so a turn that could send on any channel still asks the model.
+ * A missing DNC result is not judged here. Dispatch checks every message again at send time.
+ */
+export async function initiatedEvidenceMissingInTx(tx: Tx, a: NonNullable<Awaited<ReturnType<typeof assignmentById>>>, channels: readonly ('sms' | 'email')[]): Promise<boolean> {
+  const none = '00000000-0000-4000-8000-000000000000';
+  const conv = (await sql<{ id: string }>`SELECT id FROM conversations WHERE tenant_id = app.tenant_id() AND contact_id = ${a.contactId}`.execute(tx)).rows[0]?.id ?? none;
+  for (const ch of channels) {
+    if (!a.boundPoints[ch]) continue;
+    const r = await consentFacts(tx, a, { id: none, contactId: a.contactId, conversationId: conv, channel: ch, assistantActionId: null }, ch, false);
+    if (!r.missing.includes('evidence')) return false;
+  }
+  return true;
+}
+
 async function consentFacts(tx: Tx, a: NonNullable<Awaited<ReturnType<typeof assignmentById>>>, m: IsaMessageRef, ch: 'sms' | 'email', hasFacts: boolean): Promise<{ tier: 'reply' | 'initiated'; missing: ('evidence' | 'reply_window' | 'dnc')[] }> {
   const bound = a.boundPoints[ch];
   const r = await sql<{ reply_ok: boolean; grant_ok: boolean; dnc_ok: boolean; revoked: boolean; kind: string | null }>`
