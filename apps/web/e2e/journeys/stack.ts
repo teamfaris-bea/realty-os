@@ -19,12 +19,13 @@
 //        /clock/*    the stored-deadline clock fixtures of leads/testing.ts (Postgres' clock cannot be faked)
 //        /totp       a fresh TOTP code for an Owner/Admin sign-in
 //      A spec adds its own routes (and imports) as JS source through startJourneyStack({ routes, imports });
-//   3. a Vite dev server for apps/web on a free port whose /api proxy points at that API.
+//   3. a Vite dev server for apps/web on a free port whose /api proxy points at that API. The port is bound before
+//      the API starts and never released (e2e/webServer.ts), so nothing else can take it in between.
 // stop() closes everything and drops the test database.
 import { type ChildProcess, spawn } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createServer, type ViteDevServer } from 'vite';
+import { holdWebPort } from '../webServer.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const webRoot = resolve(here, '../..');
@@ -222,20 +223,9 @@ export interface JourneyStack {
   stop(): Promise<void>;
 }
 
-async function freePort(): Promise<number> {
-  const net = await import('node:net');
-  return new Promise((ok, fail) => {
-    const s = net.createServer();
-    s.listen(0, '127.0.0.1', () => {
-      const a = s.address();
-      s.close(() => (a && typeof a === 'object' ? ok(a.port) : fail(new Error('no port'))));
-    });
-  });
-}
-
 export async function startJourneyStack(o: { imports?: string; routes?: string } = {}): Promise<JourneyStack> {
-  const webPort = await freePort();
-  const webOrigin = `http://localhost:${webPort}`;
+  const web = await holdWebPort();
+  const webOrigin = `http://localhost:${web.port}`;
   const proc: ChildProcess = spawn('pnpm', ['exec', 'tsx', '--conditions=@realty/source', '-e', child(o.imports ?? '', o.routes ?? '')], {
     cwd: apiRoot,
     env: { ...process.env, E2E_WEB_ORIGIN: webOrigin },
@@ -257,13 +247,7 @@ export async function startJourneyStack(o: { imports?: string; routes?: string }
     proc.on('exit', (code) => fail(new Error(`API exited (${code})\n${stderr}`)));
   });
 
-  const vite: ViteDevServer = await createServer({
-    root: webRoot,
-    configFile: resolve(webRoot, 'vite.config.ts'),
-    logLevel: 'error',
-    server: { port: webPort, strictPort: true, host: 'localhost', proxy: { '/api': { target: `http://127.0.0.1:${ports.apiPort}`, changeOrigin: false } } },
-  });
-  await vite.listen();
+  await web.serve({ proxy: { '/api': { target: `http://127.0.0.1:${ports.apiPort}`, changeOrigin: false } } });
 
   const fixture = async <T>(path: string, body: unknown = {}): Promise<T> => {
     const res = await fetch(`http://127.0.0.1:${ports.ctlPort}${path}`, { method: 'POST', body: JSON.stringify(body) });
@@ -281,7 +265,7 @@ export async function startJourneyStack(o: { imports?: string; routes?: string }
     sends: () => fixture<Sends>('/sends'),
     jobs: async (j = {}) => (await fixture<{ ran: number }>('/jobs', j)).ran,
     async stop() {
-      await vite.close();
+      await web.close();
       await new Promise<void>((ok) => {
         proc.once('exit', () => ok());
         proc.stdin?.end();
