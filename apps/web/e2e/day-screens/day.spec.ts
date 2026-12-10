@@ -85,8 +85,9 @@ test('add a promise from the contact page in 3 taps; it shows on the timeline an
   await page.getByRole('region', { name: 'Tasks' }).getByRole('button', { name: 'Add a task' }).click();
   const again = page.getByRole('dialog', { name: 'Add a task for Sam Lee' });
   await expect(again.getByLabel('What')).toBeVisible();
-  // R-DAY-1: an agent assigns only to themselves, so the sheet has no "Assign to" (the server's refusal of a member
-  // a lead may not assign to, and of a promise for someone else, is covered in apps/api workspace/tasks.test.ts)
+  // R-DAY-1: an agent assigns only to themselves, so the sheet has no "Assign to" (the server's refusal of a promise
+  // for someone else is covered in apps/api workspace/tasks.test.ts; its refusal of a member a lead may not assign
+  // to is the last test here)
   await expect(again.getByLabel('Assign to')).toHaveCount(0);
 });
 
@@ -145,4 +146,28 @@ test('a team lead sees their agents’ promises and narrows them to one agent', 
   await page.getByLabel('Agent').selectOption({ label: 'Blake Chen' });
   await expect(page.getByText('Blake owes a tour')).toBeVisible();
   await expect(page.getByText('Call about the listing')).toHaveCount(0);
+});
+
+test('a team lead who picks a member outside their team is told so in a sentence by the real server, and a member of their team is then saved', async ({ page }) => {
+  test.setTimeout(120_000);
+  await signIn(page, world.lead.email, world.lead.password);
+  await page.goto(`${stack.webUrl}/contacts/${sam.id}`);
+  await expect(page.getByRole('heading', { level: 1, name: 'Sam Lee' })).toBeVisible();
+  await page.getByRole('region', { name: 'Tasks' }).getByRole('button', { name: 'Add a task' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Add a task for Sam Lee' });
+  await expect(dialog).toBeVisible();
+  await dialog.getByLabel('What').fill('Check the lockbox code');
+  // a lead is offered every active member (the web does not know their team); this one is on no team
+  await dialog.getByLabel('Assign to').selectOption({ label: world.outside.name });
+  await dialog.getByRole('button', { name: 'Add' }).click();
+  // POST /tasks answered 422 ASSIGNEE_NOT_ELIGIBLE: the sheet stays open and says it in words, never the code
+  await expect(dialog.getByRole('alert')).toContainText("That person can't be assigned this task.");
+  await expect(dialog).not.toContainText('ASSIGNEE_NOT_ELIGIBLE');
+  await expect(dialog.getByLabel('What')).toHaveValue('Check the lockbox code');
+  await shot(page, 'add-task-refused');
+  // nothing was saved by the refused request: the same sheet, with a member of the lead's team, saves the task
+  await dialog.getByLabel('Assign to').selectOption({ label: world.other.name });
+  await dialog.getByRole('button', { name: 'Add' }).click();
+  await expect(page.getByTestId('toast').getByText('Task saved: Check the lockbox code')).toBeVisible();
+  await expect(dialog).toHaveCount(0);
 });

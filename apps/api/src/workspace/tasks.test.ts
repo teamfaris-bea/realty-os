@@ -10,7 +10,8 @@ let w: WorkspaceWorld;
 
 beforeAll(async () => {
   h = await createApiHarness();
-  w = await workspaceWorld(h, { agents: 2, teamLead: true });
+  // the two agents are on the Team Lead's team; others[0] is an agent on no team
+  w = await workspaceWorld(h, { agents: 2, teamLead: true, others: ['agent'] });
 });
 afterAll(async () => {
   await h?.close();
@@ -97,6 +98,11 @@ describe('tasks', () => {
     const tl = await call<{ task: { assigneeUserId: string } }>(w.teamLead!, 'POST', '/tasks', { title: 'From your TL', assigneeUserId: b.userId, contactId: c.id });
     expect(tl.status).toBe(201);
     expect(tl.body.task.assigneeUserId).toBe(b.userId);
+    // a member who is not on the lead's team is refused (the code the web's sheet says as "That person can't be
+    // assigned this task."; e2e/day-screens/day.spec.ts signs in as a lead and reads that sentence)
+    const outside = await call(w.teamLead!, 'POST', '/tasks', { title: 'Not on my team', assigneeUserId: w.others[0]!.userId, contactId: c.id });
+    expect([outside.status, outside.code]).toEqual([422, 'ASSIGNEE_NOT_ELIGIBLE']);
+    expect((await h.su.query("SELECT count(*) AS n FROM tasks WHERE tenant_id = $1 AND title = 'Not on my team'", [w.tenantId])).rows[0].n).toBe('0');
     const own = await call(w.owner, 'POST', '/tasks', { title: 'From the owner', assigneeUserId: a.userId });
     expect(own.status).toBe(201);
     expect((await call(w.owner, 'POST', '/tasks', { title: 'Nobody', assigneeUserId: randomUUID() })).code).toBe('ASSIGNEE_NOT_ELIGIBLE');
