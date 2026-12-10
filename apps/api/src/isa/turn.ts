@@ -27,7 +27,7 @@ import {
 } from './coreSeam.js';
 import { backstopInTx } from './backstop.js';
 import { ACTIVITY_ANSWERING, ACTIVITY_WAITING_BUDGET } from './sentences.js';
-import { RESUME_OWNER, reserveForTurn, supersedeHeldTurns } from './spend.js';
+import { handHeldTurnsToResumeInTx, RESUME_OWNER, reserveForTurn, supersedeHeldTurns } from './spend.js';
 import { systemEndInTx, systemPauseInTx } from './controls.js';
 import { applyActionsInTx, chainEnvOf, contextFor, ensureTurn, type IsaContext, type IsaDeps, turnByKey } from './effects.js';
 import { type AssignmentRow, assignmentById, evaluateChain, lockForTurn } from './repo.js';
@@ -293,6 +293,15 @@ async function txA(deps: TurnDeps, tenantId: string, p: TurnPayload, run: TurnRu
       await sql`UPDATE ai_isa_turns SET status = CASE WHEN message_id IS NOT NULL THEN status WHEN ${applied.ended} THEN 'handed_off' ELSE 'no_reply' END,
           state_after = ${r.state.ended !== null ? 'ended' : r.state.phase}
         WHERE tenant_id = app.tenant_id() AND id = ${turn.id} AND status = 'deciding'`.execute(tx);
+      // E904, E908: a newer inbound that needed no model call (a fixed line) must not orphan a turn still held at a
+      // budget. The job running now may be the one the hold recorded as its owner, and it finishes here. While the
+      // machine still awaits that call, the held turn goes to the resume job (one per care and epoch), which makes the
+      // one call after the rollover with every message in its prompt; when it no longer awaits it (the conversation went
+      // to a person), the held turn is superseded as the model path does. A pause or an end retired it already.
+      if (event.type === 'inbound' && !applied.ended && !applied.paused) {
+        if (applied.state.awaitingModel) await handHeldTurnsToResumeInTx(tx, a, now);
+        else await supersedeHeldTurns(tx, a.id, turn.id);
+      }
       return { kind: 'done', code: applied.ended ? 'ENDED' : 'NO_MODEL' } as const;
     }
     // E904: this turn now carries the assignment's one pending model call; an older turn still held at a budget is superseded

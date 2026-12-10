@@ -169,6 +169,28 @@ export async function supersedeHeldTurns(tx: Tx, assignmentId: string, exceptTur
 }
 
 /**
+ * A held turn is never left with an owner that will not run again. The care's turn(s) still held at a budget in this
+ * epoch are handed to the resume job, as a sweep-triggered hold is (E908): the owner written on the turn becomes
+ * RESUME_OWNER and one resume job per care and epoch is queued for the turn's resume time (the rollover plus the care's
+ * spread), or for now when that has passed. A live resume job makes the enqueue a no-op, so calling this twice adds
+ * nothing. A job that owned the turn before finds another owner on it and ends with nothing to do. Callers:
+ *   - TX-A, when a newer inbound needed no model call (a fixed line) and the machine still awaits the held call: the
+ *     job that ran may have been the owner, and it finishes now (turn.ts);
+ *   - the sweep, for a held turn whose resume time has passed and whose owner did not resume it (handlers.ts).
+ * Returns whether a held turn was found.
+ */
+export async function handHeldTurnsToResumeInTx(tx: Tx, a: { id: string; epoch: number }, now: Instant): Promise<boolean> {
+  const r = await sql<{ nb: Date | null }>`UPDATE ai_isa_turns SET decision = decision || ${JSON.stringify({ job: RESUME_OWNER })}::jsonb
+    WHERE tenant_id = app.tenant_id() AND assignment_id = ${a.id} AND epoch = ${a.epoch} AND status = 'deferred'
+      AND decision->>'code' IN ('ISA_MODEL_PERSON_DAILY_LIMIT','ISA_MODEL_TENANT_DAILY_LIMIT') RETURNING not_before AS nb`.execute(tx);
+  if (r.rows.length === 0) return false;
+  const rollover = Math.min(...r.rows.map((x) => x.nb?.getTime() ?? now));
+  await enqueueJob(tx, { queue: 'realtime', kind: 'ai_isa.turn', payload: { assignmentId: a.id, trigger: 'sweep', epoch: a.epoch, resume: true },
+    dedupeKey: `ai_isa.turn:${a.id}:${a.epoch}:budget`, runAt: Math.max(now, rollover + budgetResumeSpreadMs(a.id)) as Instant });
+  return true;
+}
+
+/**
  * What a turn does before each provider call (the original and the repair), with no other lock held: one short
  * transaction takes the team lock, counts and reserves, and commits. A refused call is then held in a second
  * transaction, after the budget lock is gone. holdTurn takes the turn lock, re-reads the inbound sequence, and the

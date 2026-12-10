@@ -23,6 +23,8 @@ import { emitIsaSendResultsInTx } from './sendResult.js';
 import { type AssignmentRow, assignmentById, lockForTurn } from './repo.js';
 import { HOLD_CODES } from './send.js';
 import { backstopInTx } from './backstop.js';
+import { BUDGET_HOLD_CODES } from './sentences.js';
+import { budgetResumeSpreadMs, handHeldTurnsToResumeInTx } from './spend.js';
 import { runTurn, STUCK_TURN_MS, type TurnDeps } from './turn.js';
 
 type DepsFor = (providers: Providers) => CommsDeps;
@@ -149,7 +151,7 @@ export async function stopSignalInTx(tx: Tx, deps: IsaDeps, actor: SystemActor, 
   return n;
 }
 
-/** The sweep (every 5 minutes): link failures, pause expiry, inactivity warnings, stuck turns, overdue finalizes. */
+/** The sweep (every 5 minutes): link failures, pause expiry, inactivity warnings, stuck turns, held turns nobody resumed, overdue finalizes. */
 export async function sweepInTx(tx: Tx, deps: IsaDeps, actor: SystemActor, now: Instant): Promise<{ checked: number }> {
   const rows = await sql<{ id: string; paused_at: Date | null; finalize_at: Date | null; warn: Date | null; epoch: number }>`SELECT a.id, a.paused_at, a.finalize_at,
       c.inactivity_warn_at AS warn, a.epoch FROM ai_isa_assignments a JOIN contacts c ON c.tenant_id = a.tenant_id AND c.id = a.contact_id
@@ -180,6 +182,24 @@ export async function sweepInTx(tx: Tx, deps: IsaDeps, actor: SystemActor, now: 
     } else {
       await sql`UPDATE ai_isa_turns SET status = 'canceled' WHERE tenant_id = app.tenant_id() AND assignment_id = ${t.assignment_id} AND status = 'deciding' AND updated_at < ${new Date(now - STUCK_TURN_MS)}`.execute(tx);
     }
+  }
+  // held turns nobody resumed (E908): a turn still `deferred` at a daily model-call budget under live care, with the
+  // machine awaiting its call, whose resume time (the rollover plus the care's spread) passed 8 minutes ago. The job the
+  // hold recorded as its owner finished or died without resuming it (or it is merely late: app_user cannot read a job's
+  // status, only its run_at, so "gone" is judged as for a stuck turn, by time). The turn is handed to the resume job:
+  // one per care and epoch, and a second pass adds nothing while that job is live. An owner job that is scheduled for
+  // later (its run_at is ahead: it was put off, a chain hold) is still the one that resumes; whichever job is not the
+  // owner written on the turn ends with nothing to do, so the turn is resumed exactly once either way.
+  const unresumed = await sql<{ assignment_id: string; epoch: number; nb: Date; owner_run_at: Date | null }>`
+    SELECT t.assignment_id, a.epoch, t.not_before AS nb,
+           CASE WHEN t.decision->>'job' ~ '^[0-9]{1,18}$' THEN app.job_run_at((t.decision->>'job')::bigint) END AS owner_run_at
+      FROM ai_isa_turns t JOIN ai_isa_assignments a ON a.tenant_id = t.tenant_id AND a.id = t.assignment_id
+     WHERE t.tenant_id = app.tenant_id() AND t.status = 'deferred' AND t.decision->>'code' IN (${sql.join(BUDGET_HOLD_CODES)}) AND t.epoch = a.epoch
+       AND a.ended_at IS NULL AND a.paused_at IS NULL AND COALESCE(a.machine->>'awaitingModel', 'false') = 'true'
+       AND t.not_before <= ${new Date(now - STUCK_TURN_MS)}`.execute(tx);
+  for (const t of unresumed.rows) {
+    const resumeAt = Math.max(t.nb.getTime() + budgetResumeSpreadMs(t.assignment_id), t.owner_run_at?.getTime() ?? 0);
+    if (now - resumeAt >= STUCK_TURN_MS) await handHeldTurnsToResumeInTx(tx, { id: t.assignment_id, epoch: t.epoch }, now);
   }
   await bookingSweepInTx(tx, deps, now);
   return { checked: rows.rows.length };
