@@ -23,16 +23,14 @@ import {
   type CommsDeps,
   type DecisionView,
   type DisplayListing,
-  createHumanEmailInTx,
-  dispatchOutbound,
   fairHousingCheck,
   fairHousingPack,
   feedStale,
   identityOf,
-  previewHumanMessage,
   saleOfRow,
   valuationStatement,
 } from './deps.js';
+import { createHumanEmailInTx, dispatchOutbound, previewHumanMessage } from './sendDeps.js';
 import { type Blocker, ESTIMATE_SENTENCE, asOfSentence, clientSale, compListingIds, readinessConnectionIds } from './gates.js';
 import { REPORT_MAX_EMAIL_CHARS, type Report, type ReportComp, type ReportWarning, buildReport, emailText, longestParts, refusalFor, reportSha256 } from './report.js';
 import { type CmaRow, getCma, listingRows } from './repos.js';
