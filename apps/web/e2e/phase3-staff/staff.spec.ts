@@ -95,10 +95,20 @@ async function openApprovals(page: Page, n: { taps: number }) {
 }
 
 async function axeViolations(page: Page): Promise<string[]> {
+  // measure settled colours: a button that changes variant in place (Turn on, primary, becomes Turn off, secondary)
+  // fades between the two for 150 ms (`transition-colors`), and axe caught it halfway (#59595c on #b4cef3, 4.34:1)
+  await page.waitForFunction(() => document.getAnimations().every((a) => a.playState !== 'running'));
   await page.addScriptTag({ path: AXE_PATH });
   return page.evaluate(async () => {
-    const r = await (window as unknown as { axe: { run(ctx: Document, o: object): Promise<{ violations: { id: string; nodes: { target: string[] }[] }[] }> } }).axe.run(document, { resultTypes: ['violations'] });
-    return r.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`);
+    type Check = { data?: { fgColor?: string; bgColor?: string; contrastRatio?: number } | null };
+    type Violation = { id: string; nodes: { target: string[]; any?: Check[] }[] };
+    const r = await (window as unknown as { axe: { run(ctx: Document, o: object): Promise<{ violations: Violation[] }> } }).axe.run(document, { resultTypes: ['violations'] });
+    // a contrast finding says which colours were measured: a control caught mid-transition shows colours no token has
+    const measured = (n: Violation['nodes'][number]) => {
+      const d = n.any?.find((c) => c.data?.contrastRatio !== undefined)?.data;
+      return d ? ` (${d.fgColor} on ${d.bgColor}, ${d.contrastRatio}:1)` : '';
+    };
+    return r.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ') + (v.id === 'color-contrast' ? measured(n) : '')).join(', ')}`);
   });
 }
 

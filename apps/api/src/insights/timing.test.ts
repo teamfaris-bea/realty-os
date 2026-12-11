@@ -202,6 +202,7 @@ describe('R-TCUE-6 R-TCUE-7 R-TCUE-8 today’s list (GET /owner/timing-nudges)',
   }
   interface List {
     today: string;
+    horizonEnd: string;
     counts: { live: number; pastWindow: number; stale: number; later: number; dropped: Record<string, number> };
     agents: { ownerUserId: string; live: Item[]; pastWindow: Item[]; stale: Item[] }[];
     method: string;
@@ -230,9 +231,16 @@ describe('R-TCUE-6 R-TCUE-7 R-TCUE-8 today’s list (GET /owner/timing-nudges)',
     expect(ids(a0.pastWindow)).toContain(P.past);
     expect(ids(a0.stale)).toEqual([P.stale]);
     const everywhere = [...a0.live, ...a0.pastWindow, ...a0.stale].map((x) => x.contactId);
-    for (const off of [P.later, P.pcs, P.closed, P.dnc, P.rental, P.unsure, P.vague]) expect(everywhere).not.toContain(off);
+    for (const off of [P.later, P.closed, P.dnc, P.rental, P.unsure, P.vague]) expect(everywhere).not.toContain(off);
+    // Bravo's "next summer" is a calendar season, so its class follows the date the suite runs on: LATER while the
+    // window opens past the 6-month horizon, LIVE once it opens inside it (this test used to assume LATER and
+    // failed from 1 December, when June came inside the horizon).
+    const pcsStart = (await rowOf(N.pcs!))!.window_start!;
+    const pcsIsLater = pcsStart > r.body.horizonEnd;
+    expect(ids(a0.live).includes(P.pcs!)).toBe(!pcsIsLater);
+    expect(ids([...a0.pastWindow, ...a0.stale])).not.toContain(P.pcs);
     expect(r.body.counts.dropped).toMatchObject({ closed: 1, do_not_contact: 1 });
-    expect(r.body.counts.later).toBeGreaterThanOrEqual(2); // Juliet, and Bravo's summer window opens past the 6-month horizon
+    expect(r.body.counts.later).toBeGreaterThanOrEqual(pcsIsLater ? 2 : 1); // Juliet always; Bravo while summer is past the horizon
     expect(a0.live.every((x) => x.ask === 'call_today') && a0.pastWindow.every((x) => x.ask === 'check_in')).toBe(true);
     expect(r.body.method).toMatch(/counted from the day the words were written/);
   });
