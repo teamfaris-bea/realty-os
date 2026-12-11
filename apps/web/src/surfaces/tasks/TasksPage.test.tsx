@@ -44,6 +44,37 @@ describe('Tasks', () => {
     expect(groupOf({ dueAt: null }, now)).toBe('undated');
   });
 
+  it('R-DAY-4 E1252: an all-day task is Today through the end of its day in the task’s zone, overdue after it, and Later before its day begins', () => {
+    // all day on Nov 10 in New York (UTC-5 in November): 05:00Z on the 10th to 05:00Z on the 11th
+    const t = { dueAt: '2026-11-10T05:00:00.000Z', dueAllDay: true, dueTz: 'America/New_York' };
+    expect(groupOf(t, Date.parse('2026-11-10T04:59:00.000Z'))).toBe('later');
+    expect(groupOf(t, Date.parse('2026-11-10T05:00:00.000Z'))).toBe('today');
+    expect(groupOf(t, Date.parse('2026-11-10T17:00:00.000Z'))).toBe('today');
+    expect(groupOf(t, Date.parse('2026-11-11T04:59:59.000Z'))).toBe('today');
+    expect(groupOf(t, Date.parse('2026-11-11T05:00:00.000Z'))).toBe('overdue');
+    // a due instant later in that day names the same day
+    expect(groupOf({ ...t, dueAt: '2026-11-10T14:00:00.000Z' }, Date.parse('2026-11-11T04:59:59.000Z'))).toBe('today');
+    // the same instant as a timed task is overdue from its own minute, as before
+    expect(groupOf({ ...t, dueAllDay: false }, Date.parse('2026-11-10T17:00:00.000Z'))).toBe('overdue');
+    // a zone the device does not know: the day is the 24 hours from the due instant (core taskDeadline's rule)
+    expect(groupOf({ ...t, dueTz: 'Not/AZone' }, Date.parse('2026-11-10T17:00:00.000Z'))).toBe('today');
+    expect(groupOf({ ...t, dueTz: null }, Date.parse('2026-11-11T05:00:00.000Z'))).toBe('overdue');
+  });
+
+  it('R-DAY-4: an all-day task due today shows under Today as a day, with no time, and is not called overdue', async () => {
+    const d = new Date();
+    const today = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate())).toISOString();
+    agentApp(tasksFake([task({ title: 'Walk the lot', dueAt: today, dueAllDay: true, dueTz: 'UTC' })]), '/tasks');
+    await screen.findByText('Walk the lot');
+    expect(screen.queryByRole('heading', { level: 2, name: 'Overdue' })).toBeNull();
+    const row = screen.getByRole('heading', { level: 2, name: 'Today' }).closest('section')!;
+    expect(within(row).getByText('Walk the lot')).toBeInTheDocument();
+    const due = within(row).getByText(/^Due /);
+    expect(due.textContent).toMatch(new RegExp(`^Due ${new Intl.DateTimeFormat('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' }).format(new Date(today))}`));
+    expect(due.textContent).not.toMatch(/\d{1,2}:\d{2}/);
+    expect(within(row).queryByText(/Was due/)).toBeNull();
+  });
+
   it('Done is one tap and refetches the list', async () => {
     const fake = tasksFake([task()]).on(`PATCH /tasks/${IDS.task}`, { status: 200, body: { task: task({ status: 'done' }) } });
     agentApp(fake, '/tasks');

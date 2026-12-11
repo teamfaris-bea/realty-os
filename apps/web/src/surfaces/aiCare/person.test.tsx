@@ -41,6 +41,25 @@ describe('the AI care panel and strip (module 76)', () => {
     expect(document.body.textContent).not.toMatch(/\b[A-Z]{2,}_[A-Z_]+\b/);
   });
 
+  it('E905 R-ISA-20: a turn waiting at a daily AI budget is said as that, in the panel\'s own sentence (nothing written or sent), and never as a message "planned for" a time', async () => {
+    const sentence = "AI care is waiting for tomorrow's AI budget: this person has reached the daily model-call budget. Nothing has been written or sent. It tries again on the next team-local day; you can reply or reach out yourself now.";
+    // nextAllowedSendAt set as well (an API that still sent the budget's rollover there): the wait wins, no time is promised
+    isaApp(person(panel({ budgetHold: { code: 'ISA_MODEL_PERSON_DAILY_LIMIT', sentence }, nextAllowedSendAt: iso(6 * 3_600_000), lastDecision: { status: 'deferred', codes: [], at: iso(-60_000), sentence } })), `/contacts/${IDS.jane}`, 'agent');
+    expect(await screen.findByText('What it may do', {}, LOAD)).toBeInTheDocument();
+    expect(screen.getByTestId('ai-budget-hold')).toHaveTextContent(sentence);
+    expect(document.body.textContent).not.toMatch(/planned for/i);
+    expect(document.body.textContent).not.toMatch(/Next AI message/);
+    // the last decision does not say it waits "until sending is allowed": sending is not what it waits for
+    expect(document.body.textContent).not.toMatch(/Waiting until sending is allowed/);
+  });
+
+  it('R-ISA-22: a message scheduled for after quiet hours is still said with its time when no budget wait is reported', async () => {
+    isaApp(person(panel({ budgetHold: null, nextAllowedSendAt: iso(6 * 3_600_000) })), `/contacts/${IDS.jane}`, 'agent');
+    expect(await screen.findByText('What it may do', {}, LOAD)).toBeInTheDocument();
+    expect(document.body.textContent).toMatch(/Next AI message planned for/);
+    expect(screen.queryByTestId('ai-budget-hold')).toBeNull();
+  });
+
   it('R-ISA-22 (b13 review F3-ui): on a phone with care live, the AI care bar stacks above the Note · Log bar (never over it), Note stays reachable, and each bar has its page-end spacer', async () => {
     const details = { contactId: IDS.jane, rowVersion: 1, doNotContact: false, stage: { stage: 'new', label: 'New', locked: [], lockedReason: null }, stageLabels: {}, addresses: [], collaborators: [], relationships: [], removedPoints: [], canEdit: true, canManageCollaborators: false };
     isaApp(person(panel()).on(`GET /contacts/${IDS.jane}/details`, { status: 200, body: { details } }), `/contacts/${IDS.jane}`, 'agent');

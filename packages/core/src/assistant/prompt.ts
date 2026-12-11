@@ -54,6 +54,10 @@ export interface ContactBundle {
    */
   messages: readonly { id: string; contactId: string; direction: 'inbound' | 'outbound'; channel: 'sms' | 'email'; at: Instant; body: string; author: Author; reaction?: { phrase: string; targetId: string } }[];
   calls: readonly { id: string; contactId: string; startedAt: Instant; direction: 'inbound' | 'outbound'; segments: readonly TranscriptSegment[] }[];
+  /**
+   * Notes a member wrote or an import brought, printed under "AGENT NOTES" as agents' notes. A lead email's system note
+   * (notes.source lead_email, R-LEM-13) is never one of them: the API does not load it (the lead's words are `inquiry`).
+   */
   notes: readonly { id: string; contactId: string; at: Instant; body: string }[];
   /** Deals the contact is on; `contactIds` is used only to check membership, never emitted. */
   deals: readonly { id: string; contactIds: readonly string[]; stage: string; side: string | null; closingAt: Instant | null }[];

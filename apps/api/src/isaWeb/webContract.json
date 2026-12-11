@@ -1160,6 +1160,29 @@
               }
             ]
           },
+          "budgetHold": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "sentence": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "sentence"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "capsSentence": {
             "type": "string"
           },
@@ -1516,6 +1539,7 @@
           "consent",
           "zones",
           "nextAllowedSendAt",
+          "budgetHold",
           "capsSentence",
           "lastDecision",
           "factsSent",

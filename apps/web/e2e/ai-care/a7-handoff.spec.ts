@@ -20,7 +20,7 @@ test.beforeAll(async () => {
   test.setTimeout(300_000);
   stack = await startIsaStack();
   w = await isaWorldOf(stack);
-  lead = await isaLeadOf(stack);
+  lead = await isaLeadOf(stack, { consent: true }); // the start is an initiated message: without the grant it writes nothing (R-ISA-9)
 });
 test.afterAll(async () => {
   await stack?.stop();

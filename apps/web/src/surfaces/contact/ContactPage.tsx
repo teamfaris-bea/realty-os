@@ -32,6 +32,10 @@ import { MessageRow, useTimeline } from '../thread/ThreadPage.js';
 import { INQUIRY_REDACTION_NOTE } from '../thread/redaction.js';
 import { useStageGuide } from '../people/stageGuide.js';
 import { TextSheetProvider, useTextSheet } from '../people-edit/TextSheet.js';
+import { AddTaskButton } from './AddTaskSheet.js';
+import { taskTimelineText } from './taskTimeline.js';
+import { taskDueText, taskOverdue } from '../feed/lib/taskDue.js';
+import { listedOnPromises } from '../promises/scope.js';
 import { MergedAwayNotice, isMergedAway } from './MergedAway.js';
 import { ContactSections } from './sections.js';
 import { useContact } from './useContact.js';
@@ -243,7 +247,7 @@ function FullView({ contact }: { contact: ContactFullView }) {
         </AiLabelsProvider>
       </Section>
 
-      <Section title="Tasks" id="tasks">
+      <Section title="Tasks" id="tasks" action={<AddTaskButton contactId={contact.id} contactName={contact.displayName} />}>
         <ContactTasks contactId={contact.id} />
       </Section>
 
@@ -315,7 +319,8 @@ function OtherItem({ item }: { item: TimelineItem }) {
   const kind = item.type === 'note' && item.detail?.startsWith('logged_activity:') ? item.detail.slice('logged_activity:'.length) : null;
   const logged = kind === null ? null : `Logged by ${item.actor?.userId && item.actor.userId === session?.user?.id ? 'you' : (item.actor?.displayName ?? 'a teammate')}: ${kind} from outside Realty OS`;
   const stage = item.type === 'stage' && item.detail ? `Stage: ${item.detail.split('>').filter(Boolean).map(labelOf).join(' → ')}` : null;
-  const what = logged ?? stage ?? (item.type === 'ownership' ? (OWNERSHIP_LABEL[item.detail ?? ''] ?? (item.detail ?? '').replace(/_/g, ' ')) : (TIMELINE_LABEL[item.type] ?? item.type));
+  const task = item.type === 'task' ? taskTimelineText(item.detail, item.preview) : null;
+  const what = task ?? logged ?? stage ?? (item.type === 'ownership' ? (OWNERSHIP_LABEL[item.detail ?? ''] ?? (item.detail ?? '').replace(/_/g, ' ')) : (TIMELINE_LABEL[item.type] ?? item.type));
   return (
     <li className="rounded-xl border border-line bg-surface px-3 py-2 text-[15px] text-ink">
       <span className="font-medium">{what}</span>
@@ -334,6 +339,9 @@ function OtherItem({ item }: { item: TimelineItem }) {
 
 function ContactTasks({ contactId }: { contactId: string }) {
   const api = useApi();
+  const { session } = useSession();
+  const viewer = { userId: session?.user?.id, role: session?.tenant?.role };
+  const now = useNow(60_000);
   const q = useQuery<{ tasks: TaskView[] }, ApiError>({
     queryKey: ['tasks', 'contact', contactId],
     queryFn: ({ signal }) => api.get<{ tasks: TaskView[] }>(`/tasks?contactId=${contactId}&scope=visible&status=open`, { signal }),
@@ -343,14 +351,28 @@ function ContactTasks({ contactId }: { contactId: string }) {
   if (q.data.tasks.length === 0) return <p className="text-[15px] text-ink-muted">No open tasks.</p>;
   return (
     <ul className="flex flex-col gap-1 text-[15px] text-ink">
-      {q.data.tasks.map((t) => (
-        <li key={t.id}>
-          <Link to={`/tasks#task-${t.id}`} className="inline-flex min-h-tap items-center hover:underline">
-            {t.title}
-          </Link>
-          <span className="text-ink-muted"> · {t.dueAt ? formatDateTime(t.dueAt) : t.needsReview ? 'needs a date' : 'no date'}</span>
-        </li>
-      ))}
+      {q.data.tasks.map((t) => {
+        // R-DAY-4: core's deadline (an all-day promise is due through the end of its day in the task's zone)
+        const overdue = t.kind === 'promise' && taskOverdue(t, now);
+        // R-DAY-10: this list is every open task the viewer can see about the person (scope=visible), so it can
+        // hold a teammate's promise. /promises lists only the viewer's own unless their role sees the team's: a
+        // promise that would not be there is shown as words, not as a link to a list without it.
+        const linked = t.kind !== 'promise' || listedOnPromises(t, viewer);
+        const tone = overdue ? 'font-medium text-danger' : '';
+        return (
+          <li key={t.id}>
+            {linked ? (
+              <Link to={t.kind === 'promise' ? '/promises' : `/tasks#task-${t.id}`} className={`inline-flex min-h-tap items-center hover:underline ${tone}`}>
+                {t.kind === 'promise' ? 'Promise: ' : ''}
+                {t.title}
+              </Link>
+            ) : (
+              <span className={`inline-flex min-h-tap items-center ${tone}`}>Promise: {t.title}</span>
+            )}
+            <span className={overdue ? 'text-danger' : 'text-ink-muted'}> · {overdue ? 'Overdue' : (taskDueText(t) ?? (t.needsReview ? 'needs a date' : 'no date'))}</span>
+          </li>
+        );
+      })}
     </ul>
   );
 }

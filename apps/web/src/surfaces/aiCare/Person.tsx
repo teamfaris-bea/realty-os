@@ -208,11 +208,18 @@ function PanelBody({ p, contact, viewer }: { p: PanelResponse; contact: ContactF
             <p className="text-[13px] text-ink-muted">Engineering defaults, VERIFY WITH COUNSEL.</p>
           </Section>
           <Section title="Quiet hours">{zonesWords(p.zones)}</Section>
-          {p.nextAllowedSendAt && Date.parse(p.nextAllowedSendAt) > now ? <Section title="Next AI message">{scheduledWords(p.nextAllowedSendAt, p.zones, { hold: hold.sentence !== null })}</Section> : null}
+          {/* A turn waiting at a daily AI budget has written nothing: it is said as that wait (the API's sentence), never as a message planned for a time */}
+          {p.budgetHold ? (
+            <Section title="Waiting for tomorrow's AI budget">
+              <span data-testid="ai-budget-hold">{p.budgetHold.sentence}</span>
+            </Section>
+          ) : p.nextAllowedSendAt && Date.parse(p.nextAllowedSendAt) > now ? (
+            <Section title="Next AI message">{scheduledWords(p.nextAllowedSendAt, p.zones, { hold: hold.sentence !== null })}</Section>
+          ) : null}
           {p.capsSentence ? <Section title="Limits">{capsWords(p.capsSentence)}</Section> : null}
           {p.lastDecision ? (
             <Section title="Last decision">
-              {statusWords(p.lastDecision.status)} <span className="text-ink-muted">({localTime(p.lastDecision.at)})</span>
+              {p.budgetHold ? "Waiting for tomorrow's AI budget." : statusWords(p.lastDecision.status)} <span className="text-ink-muted">({localTime(p.lastDecision.at)})</span>
               {p.lastDecision.codes.length > 0 ? (
                 <ul className="list-disc pl-5">
                   {[...new Set(p.lastDecision.codes.map(decisionCodeWords))].map((w) => (

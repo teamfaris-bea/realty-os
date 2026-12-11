@@ -200,6 +200,28 @@ export async function messageById(tx: Tx, id: string, o: { forUpdate?: boolean }
   ).rows[0] ?? null;
 }
 
+/**
+ * R-LEM-13: the words the intake STORED for one inquiry (lead_inquiries.message and property_text, written after the
+ * sign-in token redaction of leads/intake.ts, B18S-2), with the name of its lead source as stored.
+ */
+export async function inquiryWords(tx: Tx, inquiryId: string): Promise<{ source_name: string; property_text: string | null; message: string | null } | null> {
+  return (
+    await sql<{ source_name: string; property_text: string | null; message: string | null }>`
+      SELECT s.name AS source_name, i.property_text, i.message
+        FROM lead_inquiries i JOIN lead_sources s ON s.tenant_id = i.tenant_id AND s.id = i.lead_source_id
+       WHERE i.tenant_id = app.tenant_id() AND i.id = ${inquiryId}::uuid`.execute(tx)
+  ).rows[0] ?? null;
+}
+
+/**
+ * R-LEM-13: the timeline note of a lead email (source lead_email, no author: no member wrote it). Only the system
+ * actor of the team can insert one (0128's restrictive policy) and nobody edits it (app.notes_edit_guard).
+ */
+export async function insertLeadEmailNote(tx: Tx, id: string, contactId: string, body: string): Promise<void> {
+  await sql`INSERT INTO notes (tenant_id, id, contact_id, body, source)
+            VALUES (app.tenant_id(), ${id}::uuid, ${contactId}::uuid, ${body}, 'lead_email')`.execute(tx);
+}
+
 /** The decision purges what the held email kept: its content, its parse and its address keys. */
 export async function decide(tx: Tx, id: string, d: { status: 'accepted' | 'discarded'; userId: string; contactId: string | null; inquiryId: string | null }): Promise<void> {
   await sql`UPDATE lead_email_messages SET status = ${d.status}, decided_by_user_id = ${d.userId}::uuid, decided_at = clock_timestamp(),

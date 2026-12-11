@@ -21,7 +21,8 @@ export interface ContactBaseline {
  * Contacts touched since the import: an ownership event after the import's baseline that the import
  * did not write, a non-imported message/call/note created since `since` (the stage approval: earlier
  * history of a pre-existing contact is not "since import"), or an edit (the editable fields differ from
- * what the import left).
+ * what the import left). A lead email's system note (notes.source lead_email, R-LEM-13) is not a note
+ * anyone wrote here and is left out; the inquiry the same email wrote counts, as every new inquiry does.
  */
 export async function touchedContacts(tx: Tx, batchId: string, baseline: ReadonlyMap<string, ContactBaseline>, since: Date): Promise<Set<string>> {
   const ids = [...baseline.keys()];
@@ -36,7 +37,9 @@ export async function touchedContacts(tx: Tx, batchId: string, baseline: Readonl
   const activity = await sql<{ id: string }>`
     SELECT contact_id::text AS id FROM messages WHERE tenant_id = app.tenant_id() AND contact_id = ANY (${ids}::uuid[]) AND NOT imported AND created_at > ${since}
     UNION SELECT contact_id::text FROM calls WHERE tenant_id = app.tenant_id() AND contact_id = ANY (${ids}::uuid[]) AND NOT imported AND created_at > ${since}
-    UNION SELECT contact_id::text FROM notes WHERE tenant_id = app.tenant_id() AND contact_id = ANY (${ids}::uuid[]) AND NOT imported AND created_at > ${since}`.execute(tx);
+    -- (R-LEM-13: a lead email's system note is the lead's words relayed by a system, not something anyone did here;
+    -- the inquiry the same email wrote is what keeps the person, below)
+    UNION SELECT contact_id::text FROM notes WHERE tenant_id = app.tenant_id() AND contact_id = ANY (${ids}::uuid[]) AND NOT imported AND source <> 'lead_email' AND created_at > ${since}`.execute(tx);
   for (const r of activity.rows) out.add(r.id);
   // Work a person (or the assistant on their behalf) attached to the contact since the import: a task,
   // an appointment, a deal, a saved search, an enrollment, a share, a phone/email/address the import

@@ -65,6 +65,22 @@ describe('R-ISA-5 starting and the model turn', () => {
     expect(queued(r2.actions)[0]!.lines).toEqual(['uncertain']);
     expect(step(r2.state, { type: 'model_failed', at: NOW, epoch: 1, reason: 'schema' }, F).actions).toEqual([]);
   });
+  it('R-ISA-9 a dropped model call of a start or a follow-up stops the wait and schedules the next follow-up; the follow-up after it runs', () => {
+    const s = start();
+    const r = step(s, { type: 'model_dropped', at: NOW, epoch: 1 }, F);
+    expect(r.state).toEqual({ ...s, awaitingModel: false });
+    expect(r.actions).toEqual([{ kind: 'schedule_timer', timer: 'follow_up', at: T(3 * DAY_MS) }]);
+    // an older epoch, or no model call pending: nothing
+    expect(step(s, { type: 'model_dropped', at: NOW, epoch: 2 }, F)).toEqual({ state: s, actions: [] });
+    expect(step(r.state, { type: 'model_dropped', at: NOW, epoch: 1 }, F)).toEqual({ state: r.state, actions: [] });
+    // the follow-up it scheduled is not ignored: it asks the model for an initiated message and counts as unanswered
+    const f = step(r.state, { type: 'timer', at: T(3 * DAY_MS), timer: 'follow_up' }, F);
+    expect(f.actions).toEqual([{ kind: 'await_model', repair: false, initiated: true }]);
+    expect(f.state.counters.unansweredInitiated).toBe(1);
+    const again = step(f.state, { type: 'model_dropped', at: T(3 * DAY_MS), epoch: 1 }, F);
+    expect(again.state.awaitingModel).toBe(false);
+    expect(again.state.counters.unansweredInitiated).toBe(1);
+  });
   it('E506 a guard block sends the class line; two in a row escalate uncertain', () => {
     const blocked = emptyDecision({ replyBlocked: { codes: ['VALUATION_TERM'], fallback: 'pricing' } });
     const r1 = step(start(), { type: 'model_output', at: NOW, epoch: 1, decision: blocked }, F);

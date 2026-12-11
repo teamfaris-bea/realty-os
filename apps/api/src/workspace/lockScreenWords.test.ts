@@ -89,6 +89,19 @@ describe('lock-screen delivery wiring (pure parts)', () => {
       expect(src).not.toMatch(/\bimport\(/);
     }
   });
+
+  it('R-PUSH-13 E1242: no module that dispatch.ts or notifications.ts imports statically loads code with import(): a wrapper file cannot carry the lazy import the scan forbids in them', () => {
+    // every relative module named in a static import or re-export of the file (type-only imports load nothing)
+    const loaded = (file: string): string[] => [...read(file).matchAll(/^\s*(?:import|export)\s+(?!type\b)[^;]*?from\s+'(\.[^']+)'/gm)]
+      .map((m) => new URL(m[1]!.replace(/\.js$/, '.ts'), new URL(file, import.meta.url)).href);
+    const lazy: string[] = [];
+    for (const file of ['../comms/dispatch.ts', './notifications.ts']) {
+      const modules = loaded(file);
+      expect(modules.length, file).toBeGreaterThan(3);
+      for (const href of modules) if (/\bimport\(/.test(readFileSync(fileURLToPath(href), 'utf8'))) lazy.push(`${file} -> ${href.slice(href.indexOf('/src/') + 5)}`);
+    }
+    expect(lazy).toEqual([]);
+  });
 });
 
 // slice 2e (owner decisions of 2026-11-20, relayed by Sam): every kind fails closed to generic words

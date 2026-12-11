@@ -363,7 +363,7 @@ export interface NoteRow {
   author_name: string | null;
   body: string;
   pinned: boolean;
-  source: 'manual' | 'call_summary' | 'import' | 'logged_activity';
+  source: 'manual' | 'call_summary' | 'import' | 'logged_activity' | 'lead_email';
   activity_kind: 'call' | 'text' | 'email' | null;
   activity_direction: 'outbound' | 'inbound' | null;
   activity_at: Date | null;

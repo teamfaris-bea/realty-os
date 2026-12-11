@@ -217,6 +217,33 @@ describe('R-TODAY-2: an automated message is never the last thing discussed', ()
   });
 });
 
+describe('R-LEM-13: a lead email’s system note is never the last thing discussed', () => {
+  // The follow-up reader takes a note as the "Last" line only when a member wrote it by hand (source manual). A lead
+  // email's note (source lead_email, no author) is the lead's words relayed by a system, so it is never a touch.
+  // (Written straight into the table: this file has no lead-email inbox; leadEmail/note.test.ts covers the real path.)
+  const leadEmailNote = (contactId: string, body: string) =>
+    h.su.query(`INSERT INTO notes (tenant_id, id, contact_id, body, source) VALUES ($1, $2, $3, $4, 'lead_email')`, [w.tenantId, randomUUID(), contactId, body]);
+
+  it('R-LEM-13 E1265: alone it leaves no last touch; newer than the agent’s own note, it never replaces that note; its words never reach the card', async () => {
+    const c = await contactOf(a, { firstName: 'Tess' });
+    await dueTask(a, c.id, 'Call about the listing', { kind: 'todo' });
+    await leadEmailNote(c.id, 'Lead email · Website\nProperty: 4 Oak St\nIs the garden south facing?');
+    let card = await cardOf(a, c.id, 'task_due');
+    expect(card).toMatchObject({ lastTouch: null, lastAutomatic: null, importedHistoryAt: null });
+    expect(JSON.stringify(card)).not.toContain('south facing');
+
+    const n = await call(a, 'POST', `/contacts/${c.id}/notes`, { body: 'Spoke at the open house, wants a garden.' });
+    expect(n.status, JSON.stringify(n.body)).toBe(201);
+    await leadEmailNote(c.id, 'Lead email · Website\nStill interested, please call.');
+    card = await cardOf(a, c.id, 'task_due');
+    expect(card!.lastTouch).toMatchObject({ kind: 'note', snippet: 'Spoke at the open house, wants a garden.', reported: false, byMe: true });
+    expect(JSON.stringify(card)).not.toContain('Still interested');
+    // the reader itself, as the agent: the note it returns is the agent's own
+    const read = await readAs(a, [c.id]);
+    expect(JSON.stringify(read)).not.toContain('Lead email');
+  });
+});
+
 describe('R-TODAY-5: nothing past row-level security', () => {
   it('E842: a note the viewer cannot see never leaks: the reader as another agent returns nothing for a person they cannot open; a pond member who sees the card still reads no history', async () => {
     const { contactId, owner } = await acceptedLead(h, w, { fullName: 'Sol Marchetti' });

@@ -5,7 +5,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it } from 'vitest';
-import { FakeFetch, IDS, agentApp, decision, draftAction, err, fullContact, iso, pondCard, reachability, stopReason } from '../feed/lib/testing.js';
+import { FakeFetch, IDS, agentApp, decision, draftAction, err, findToast, fullContact, iso, pondCard, reachability, stopReason } from '../feed/lib/testing.js';
 import { detailsFixture } from '../people-edit/testing.js';
 
 const user = () => userEvent.setup();
@@ -290,6 +290,94 @@ describe('Contact: full view', () => {
     const fake = new FakeFetch().on(`GET /contacts/${IDS.pat}`, err(404, 'NOT_FOUND'));
     agentApp(fake, `/contacts/${IDS.pat}`);
     expect(await screen.findByRole('alert')).toHaveTextContent("This isn't available. It may have moved, or you may not have access to it.");
+  });
+
+  it('R-DAY-4 E1252: on the contact page an all-day promise due today shows its day with no time and is not Overdue; a timed one past its minute is', async () => {
+    const c = fullContact();
+    const d = new Date();
+    const today = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate())).toISOString();
+    const base = { kind: 'promise', notes: null, status: 'open', completedAt: null, assigneeUserId: IDS.me, contact: { id: c.id, name: c.displayName }, dealId: null, listingId: null, createdByKind: 'user', needsReview: false, source: null, createdAt: iso(-86_400_000) };
+    const allDay = { ...base, id: '01900000-0000-7000-8000-0000000ta011', title: 'Drop off the keys', dueAt: today, dueAllDay: true, dueTz: 'UTC' };
+    const timed = { ...base, id: '01900000-0000-7000-8000-0000000ta012', title: 'Send the comps', dueAt: iso(-3_600_000), dueAllDay: false, dueTz: null };
+    const fake = fullFake(c).on(`GET /tasks?contactId=${c.id}&scope=visible&status=open`, { status: 200, body: { tasks: [allDay, timed] } });
+    agentApp(fake, `/contacts/${c.id}`);
+    const keys = (await screen.findByRole('link', { name: 'Promise: Drop off the keys' })).closest('li')!;
+    const day = new Intl.DateTimeFormat('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' }).format(new Date(today));
+    expect(keys).toHaveTextContent(`Promise: Drop off the keys · ${day}`);
+    expect(keys).not.toHaveTextContent('Overdue');
+    expect(keys.textContent).not.toMatch(/\d{1,2}:\d{2}/);
+    const comps = screen.getByRole('link', { name: 'Promise: Send the comps' }).closest('li')!;
+    expect(comps).toHaveTextContent('Promise: Send the comps · Overdue');
+  });
+
+  describe('R-DAY-10: a promise in Tasks links to Promises only when it is listed there for the viewer', () => {
+    const BLAKE = '01900000-0000-7000-8000-0000000000bb';
+    const tasksOf = (c: ReturnType<typeof fullContact>) => {
+      const base = { kind: 'promise', notes: null, status: 'open', completedAt: null, contact: { id: c.id, name: c.displayName }, dealId: null, listingId: null, createdByKind: 'user', needsReview: false, source: null, createdAt: iso(-86_400_000), dueAt: iso(86_400_000), dueAllDay: false, dueTz: null };
+      return [
+        { ...base, id: '01900000-0000-7000-8000-0000000ta021', title: 'Send the comps', assigneeUserId: IDS.me },
+        { ...base, id: '01900000-0000-7000-8000-0000000ta022', title: 'Call about the roof', assigneeUserId: BLAKE },
+        { ...base, id: '01900000-0000-7000-8000-0000000ta023', kind: 'todo', title: 'File the disclosure', assigneeUserId: BLAKE },
+      ];
+    };
+    const mountAs = (role: 'agent' | 'team_lead' | 'owner' | 'admin' | 'tc' | 'isa') => {
+      const c = fullContact();
+      const fake = fullFake(c).on(`GET /tasks?contactId=${c.id}&scope=visible&status=open`, { status: 200, body: { tasks: tasksOf(c) } });
+      agentApp(fake, `/contacts/${c.id}`, role);
+    };
+
+    it('R-DAY-10 E1259: for an agent, their own promise links to /promises; a teammate\'s promise is shown as plain words, not a link to a list that would not hold it', async () => {
+      mountAs('agent');
+      expect(await screen.findByRole('link', { name: 'Promise: Send the comps' })).toHaveAttribute('href', '/promises');
+      const theirs = screen.getByText('Promise: Call about the roof');
+      expect(theirs.closest('a')).toBeNull();
+      expect(screen.queryByRole('link', { name: /Call about the roof/ })).toBeNull();
+      expect(theirs.closest('li')).toHaveTextContent('Promise: Call about the roof · ');
+      // a task that is not a promise links to Tasks as before
+      expect(screen.getByRole('link', { name: 'File the disclosure' })).toHaveAttribute('href', '/tasks#task-01900000-0000-7000-8000-0000000ta023');
+    });
+
+    it.each(['team_lead', 'owner', 'admin'] as const)('R-DAY-10 E1259: for a %s, whose Promises lists the team\'s, a teammate\'s promise links to /promises', async (role) => {
+      mountAs(role);
+      expect(await screen.findByRole('link', { name: 'Promise: Call about the roof' })).toHaveAttribute('href', '/promises');
+      expect(screen.getByRole('link', { name: 'Promise: Send the comps' })).toHaveAttribute('href', '/promises');
+    });
+
+    it.each(['tc', 'isa'] as const)('R-DAY-10: for a %s, whose Promises lists only their own, a teammate\'s promise is not a link', async (role) => {
+      mountAs(role);
+      expect(await screen.findByRole('link', { name: 'Promise: Send the comps' })).toHaveAttribute('href', '/promises');
+      expect(screen.getByText('Promise: Call about the roof').closest('a')).toBeNull();
+    });
+  });
+
+  it('R-DAY-6: adds a promise from the contact page in the sheet, and a task line shows on the timeline', async () => {
+    const c = fullContact();
+    const at = iso(-600_000);
+    const task = { id: '01900000-0000-7000-8000-0000000000e3', type: 'task', occurredAt: at, actor: { userId: IDS.me, displayName: 'Ava Agent' }, detail: 'promise:open', preview: 'Send the comps', note: null, provenance: 'native' };
+    const fake = fullFake(c)
+      .on(`GET /contacts/${c.id}/timeline?limit=100`, { status: 200, body: { items: [task], nextCursor: null } })
+      .on('GET /people/filter-options', { status: 200, body: { sources: [], members: [{ userId: '01900000-0000-7000-8000-0000000000bb', name: 'Blake Chen', role: 'agent', active: true }] } })
+      .on('POST /tasks', (call) => {
+        const body = call.body as { assigneeUserId?: string; title?: string };
+        if (body.assigneeUserId) return err(422, 'ASSIGNEE_NOT_ELIGIBLE');
+        return { status: 201, body: { task: { id: IDS.task, title: body.title, kind: 'promise', status: 'open' }, replayed: false } };
+      });
+    agentApp(fake, `/contacts/${c.id}`);
+    expect(await screen.findByText('Promise: Send the comps')).toBeInTheDocument();
+    const u = user();
+    await u.click(await screen.findByRole('button', { name: 'Add a task' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Add a task for Jane Doe' });
+    await u.click(within(dialog).getByRole('radio', { name: 'Promise' }));
+    await u.type(within(dialog).getByLabelText('What'), 'Send the comps');
+    await u.click(within(dialog).getByRole('button', { name: 'Add' }));
+    expect(await findToast('Promise saved: Send the comps')).toBeInTheDocument();
+    expect(fake.callsTo('POST /tasks').at(-1)!.body).toMatchObject({ title: 'Send the comps', kind: 'promise', contactId: c.id });
+    expect(fake.callsTo('POST /tasks').at(-1)!.body).not.toHaveProperty('assigneeUserId');
+    // an agent assigns only to themselves, so the sheet offers nobody else (R-DAY-1). The sentence for a member the
+    // server refuses is asserted where "Assign to" is offered: AddTaskSheet.test.tsx, as an Owner.
+    await u.click(await screen.findByRole('button', { name: 'Add a task' }));
+    const again = await screen.findByRole('dialog', { name: 'Add a task for Jane Doe' });
+    expect(within(again).queryByLabelText('Assign to')).toBeNull();
   });
 
   it('has no axe violations', async () => {
