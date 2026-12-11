@@ -17,7 +17,7 @@ Going live needs the counsel reviews and owner decisions listed under [Known gap
 The repository started as **Phase 1**, whose scope is fixed by [`docs/BUILD_PLAN.md`](docs/BUILD_PLAN.md), and
 has grown past it under [`docs/PHASE2_3_PLAN.md`](docs/PHASE2_3_PLAN.md) and
 [`docs/PARITY_PLAN.md`](docs/PARITY_PLAN.md). [`docs/VISION.md`](docs/VISION.md) describes where the product
-goes. On `main` today there are 114 database migrations, 39 web surfaces (`apps/web/src/surfaces`) and 71
+goes. On `main` today there are 114 database migrations, 39 web surfaces (`apps/web/src/surfaces`) and 72
 browser specs, each run on a phone and a desktop viewport.
 
 ## Architecture in one paragraph
