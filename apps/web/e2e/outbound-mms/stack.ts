@@ -8,7 +8,7 @@
 import { type ChildProcess, spawn } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createServer, type ViteDevServer } from 'vite';
+import { holdWebPort } from '../webServer.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const webRoot = resolve(here, '../..');
@@ -101,20 +101,9 @@ export interface MmsStack {
   stop(): Promise<void>;
 }
 
-async function freePort(): Promise<number> {
-  const net = await import('node:net');
-  return new Promise((ok, fail) => {
-    const s = net.createServer();
-    s.listen(0, '127.0.0.1', () => {
-      const a = s.address();
-      s.close(() => (a && typeof a === 'object' ? ok(a.port) : fail(new Error('no port'))));
-    });
-  });
-}
-
 export async function startMmsStack(): Promise<MmsStack> {
-  const webPort = await freePort();
-  const webOrigin = `http://localhost:${webPort}`;
+  const web = await holdWebPort('127.0.0.1');
+  const webOrigin = `http://localhost:${web.port}`;
   const child: ChildProcess = spawn('pnpm', ['exec', 'tsx', '--conditions=@realty/source', '-e', CHILD], {
     cwd: apiRoot,
     env: { ...process.env, E2E_WEB_ORIGIN: webOrigin },
@@ -141,29 +130,20 @@ export async function startMmsStack(): Promise<MmsStack> {
     deviceSeq += 1;
     return `198.18.${Math.floor(deviceSeq / 250) % 250}.${(deviceSeq % 250) + 1}`;
   };
-  const vite: ViteDevServer = await createServer({
-    root: webRoot,
-    configFile: resolve(webRoot, 'vite.config.ts'),
-    logLevel: 'error',
-    server: {
-      port: webPort,
-      strictPort: true,
-      host: '127.0.0.1',
-      proxy: {
-        '/api': {
-          target: `http://127.0.0.1:${ports.apiPort}`,
-          changeOrigin: false,
-          configure: (proxy) => {
-            proxy.on('proxyReq', (proxyReq, req) => {
-              if ((req.url ?? '').startsWith('/api/auth/login')) proxyReq.setHeader('x-forwarded-for', deviceIp());
-              else proxyReq.removeHeader('x-forwarded-for');
-            });
-          },
+  await web.serve({
+    proxy: {
+      '/api': {
+        target: `http://127.0.0.1:${ports.apiPort}`,
+        changeOrigin: false,
+        configure: (proxy) => {
+          proxy.on('proxyReq', (proxyReq, req) => {
+            if ((req.url ?? '').startsWith('/api/auth/login')) proxyReq.setHeader('x-forwarded-for', deviceIp());
+            else proxyReq.removeHeader('x-forwarded-for');
+          });
         },
       },
     },
   });
-  await vite.listen();
   return {
     webUrl: webOrigin,
     async fixture<T>(path: FixturePath, body: unknown = {}): Promise<T> {
@@ -173,7 +153,7 @@ export async function startMmsStack(): Promise<MmsStack> {
       return j;
     },
     async stop() {
-      await vite.close();
+      await web.close();
       await new Promise<void>((ok) => {
         child.once('exit', () => ok());
         child.stdin?.end();

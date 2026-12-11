@@ -13,7 +13,7 @@
 import { type ChildProcess, spawn } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createServer, type ViteDevServer } from 'vite';
+import { holdWebPort } from '../webServer.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const webRoot = resolve(here, '../..');
@@ -96,20 +96,9 @@ export interface CoachingStack {
   stop(): Promise<void>;
 }
 
-async function freePort(): Promise<number> {
-  const net = await import('node:net');
-  return new Promise((ok, fail) => {
-    const s = net.createServer();
-    s.listen(0, '127.0.0.1', () => {
-      const a = s.address();
-      s.close(() => (a && typeof a === 'object' ? ok(a.port) : fail(new Error('no port'))));
-    });
-  });
-}
-
 export async function startCoachingStack(): Promise<CoachingStack> {
-  const webPort = await freePort();
-  const webOrigin = `http://localhost:${webPort}`;
+  const web = await holdWebPort();
+  const webOrigin = `http://localhost:${web.port}`;
   const child: ChildProcess = spawn('pnpm', ['exec', 'tsx', '--conditions=@realty/source', '-e', CHILD], {
     cwd: apiRoot,
     env: { ...process.env, E2E_WEB_ORIGIN: webOrigin },
@@ -131,13 +120,7 @@ export async function startCoachingStack(): Promise<CoachingStack> {
     child.on('exit', (code) => fail(new Error(`API exited (${code})\n${stderr}`)));
   });
 
-  const vite: ViteDevServer = await createServer({
-    root: webRoot,
-    configFile: resolve(webRoot, 'vite.config.ts'),
-    logLevel: 'error',
-    server: { port: webPort, strictPort: true, host: 'localhost', proxy: { '/api': { target: `http://127.0.0.1:${ports.apiPort}`, changeOrigin: false } } },
-  });
-  await vite.listen();
+  await web.serve({ proxy: { '/api': { target: `http://127.0.0.1:${ports.apiPort}`, changeOrigin: false } } });
 
   return {
     webUrl: webOrigin,
@@ -148,7 +131,7 @@ export async function startCoachingStack(): Promise<CoachingStack> {
       return j;
     },
     async stop() {
-      await vite.close();
+      await web.close();
       await new Promise<void>((ok) => {
         child.once('exit', () => ok());
         child.stdin?.end();
